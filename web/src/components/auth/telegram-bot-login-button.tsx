@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { signIn } from "next-auth/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 type Phase = "idle" | "starting" | "waiting" | "signing-in" | "expired" | "error";
@@ -17,6 +19,7 @@ export function TelegramBotLoginButton({ callbackUrl, botUsername }: { callbackU
   const [deepLink, setDeepLink] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reduce = useReducedMotion();
 
   useEffect(() => () => {
     if (timer.current) clearTimeout(timer.current);
@@ -63,44 +66,69 @@ export function TelegramBotLoginButton({ callbackUrl, botUsername }: { callbackU
     }
   }
 
-  if (phase === "waiting" || phase === "signing-in") {
-    return (
-      <div className="space-y-2 rounded-lg border bg-muted/40 px-3 py-3 text-center text-sm" aria-live="polite">
-        {phase === "signing-in" ? (
-          <p className="font-medium">Signing you in…</p>
-        ) : (
-          <>
-            <p className="font-medium">Confirm in Telegram</p>
-            <p className="text-muted-foreground">
-              In the chat with @{botUsername.replace(/^@/, "")}, tap <span className="font-medium">Start</span>, then{" "}
-              <span className="font-medium">Confirm</span>. This page signs you in automatically.
-            </p>
-            {deepLink && (
-              <a href={deepLink} target="_blank" rel="noopener noreferrer" className="font-medium text-primary underline-offset-4 hover:underline">
-                Open Telegram again
-              </a>
-            )}
-          </>
-        )}
-      </div>
-    );
-  }
+  const waiting = phase === "waiting" || phase === "signing-in";
 
   return (
-    <div className="space-y-2">
-      <Button type="button" className="h-10 w-full bg-[#229ED9] text-white hover:bg-[#1c8cc2]" onClick={start} disabled={phase === "starting"}>
-        {phase === "starting" ? "Opening Telegram…" : "Log in with Telegram"}
-      </Button>
-      {phase === "expired" && (
-        <p role="alert" className="text-center text-sm text-muted-foreground">
-          That sign-in request expired or was cancelled. Try again.
-        </p>
+    <AnimatePresence mode="wait" initial={false}>
+      {waiting ? (
+        <motion.div
+          key="waiting"
+          initial={reduce ? false : { opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={reduce ? undefined : { opacity: 0, y: -8 }}
+          transition={{ duration: 0.22, ease: "easeOut" }}
+          className="rounded-xl border bg-card px-4 py-4 text-sm"
+          aria-live="polite"
+        >
+          <p className="flex items-center gap-2.5 font-medium">
+            <span className="relative flex size-2.5">
+              {!reduce && <span className="absolute inline-flex size-full animate-ping rounded-full bg-[#229ED9] opacity-60" />}
+              <span className="relative inline-flex size-2.5 rounded-full bg-[#229ED9]" />
+            </span>
+            {phase === "signing-in" ? "Signing you in…" : "Waiting for you to confirm in Telegram"}
+          </p>
+          {phase === "waiting" && (
+            <>
+              <p className="mt-2 text-muted-foreground">
+                In the chat with @{botUsername.replace(/^@/, "")}, tap <span className="font-medium text-foreground">Start</span>, then{" "}
+                <span className="font-medium text-foreground">Confirm</span>. This page continues on its own.
+              </p>
+              {deepLink && (
+                <a
+                  href={deepLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-3 inline-block font-medium text-primary underline-offset-4 hover:underline"
+                >
+                  Open Telegram again
+                </a>
+              )}
+            </>
+          )}
+        </motion.div>
+      ) : (
+        <motion.div key="idle" initial={reduce ? false : { opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="space-y-2">
+          <Button
+            type="button"
+            className="press h-11 w-full rounded-xl bg-[#229ED9] text-[0.95rem] text-white hover:bg-[#1c8cc2]"
+            onClick={start}
+            disabled={phase === "starting"}
+          >
+            <Send className="size-4" aria-hidden />
+            {phase === "starting" ? "Opening Telegram…" : "Log in with Telegram"}
+          </Button>
+          {phase === "expired" && (
+            <p role="alert" className="text-center text-sm text-muted-foreground">
+              That sign-in request expired or was cancelled. Try again.
+            </p>
+          )}
+          {phase === "error" && message && (
+            <p role="alert" className="text-center text-sm text-destructive">
+              {message}
+            </p>
+          )}
+        </motion.div>
       )}
-      {phase === "error" && message && (
-        <p role="alert" className="text-center text-sm text-destructive">
-          {message}
-        </p>
-      )}
-    </div>
+    </AnimatePresence>
   );
 }
