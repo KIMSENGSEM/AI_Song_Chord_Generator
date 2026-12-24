@@ -1,0 +1,410 @@
+// AI Song Chord Generator — database schema
+// Large binaries (audio, images, PDFs) live in object storage; only keys + metadata are stored here.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+enum JobStatus {
+  PENDING
+  UPLOADING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum JobType {
+  AUDIO_ANALYSIS
+  PDF_GENERATION
+  IMAGE_OCR
+  PNG_EXPORT
+}
+
+enum ChordQuality {
+  MAJOR
+  MINOR
+  DOMINANT_7
+  MAJOR_7
+  MINOR_7
+  DIMINISHED
+  AUGMENTED
+  SUS2
+  SUS4
+  OTHER
+}
+
+enum SongSection {
+  INTRO
+  VERSE
+  PRE_CHORUS
+  CHORUS
+  BRIDGE
+  SOLO
+  OUTRO
+  OTHER
+}
+
+enum SheetMode {
+  CHORD_SHEET
+  NOTATION
+  IMAGE_IMPORT
+}
+
+enum SheetSource {
+  AUDIO_ANALYSIS
+  IMAGE_IMPORT
+  MANUAL
+}
+
+enum PdfKind {
+  CHORD_ONLY
+  NOTATION
+  ORIGINAL_IMAGE
+}
+
+enum ExportFormat {
+  PDF
+  PNG
+}
+
+enum PageOrientation {
+  PORTRAIT
+  LANDSCAPE
+}
+
+enum SubscriptionPlan {
+  FREE
+  PRO
+  TEAM
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  TRIALING
+  PAST_DUE
+  CANCELED
+}
+
+// ───────────────────────── Identity / Auth ─────────────────────────
+// Field names on User/Account follow the Auth.js Prisma adapter contract.
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime? @map("email_verified")
+  image         String?
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  accounts       Account[]
+  telegramUser   TelegramUser?
+  songs          Song[]
+  chordSheets    ChordSheet[]
+  generatedPdfs  GeneratedPdf[]
+  processingJobs ProcessingJob[]
+  favorites      Favorite[]
+  subscription   Subscription?
+
+  @@map("users")
+}
+
+model Account {
+  id                String   @id @default(cuid())
+  userId            String   @map("user_id")
+  type              String
+  provider          String
+  providerAccountId String   @map("provider_account_id")
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("user_accounts")
+}
+
+model TelegramUser {
+  id         String   @id @default(cuid())
+  userId     String   @unique @map("user_id")
+  telegramId BigInt   @unique @map("telegram_id")
+  username   String?
+  firstName  String?  @map("first_name")
+  lastName   String?  @map("last_name")
+  photoUrl   String?  @map("photo_url")
+  chatId     BigInt?  @map("chat_id") // set once the user starts the bot
+  lastAuthAt DateTime @map("last_auth_at")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("telegram_users")
+}
+
+model Subscription {
+  id               String             @id @default(cuid())
+  userId           String             @unique @map("user_id")
+  plan             SubscriptionPlan   @default(FREE)
+  status           SubscriptionStatus @default(ACTIVE)
+  monthlyQuota     Int                @default(10) @map("monthly_quota") // analyses per month
+  usedThisPeriod   Int                @default(0) @map("used_this_period")
+  currentPeriodEnd DateTime?          @map("current_period_end")
+  createdAt        DateTime           @default(now()) @map("created_at")
+  updatedAt        DateTime           @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("subscriptions")
+}
+
+// ─────────────────────────── Songs / Audio ───────────────────────────
+
+model Song {
+  id         String    @id @default(cuid())
+  userId     String    @map("user_id")
+  title      String
+  artist     String?
+  durationMs Int?      @map("duration_ms")
+  deletedAt  DateTime? @map("deleted_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  uploads     SongUpload[]
+  analyses    AudioAnalysis[]
+  chordSheets ChordSheet[]
+  favorites   Favorite[]
+  jobs        ProcessingJob[]
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([userId, title])
+  @@index([userId, artist])
+  @@map("songs")
+}
+
+model SongUpload {
+  id               String   @id @default(cuid())
+  songId           String   @map("song_id")
+  storageKey       String   @unique @map("storage_key") // private object-storage key, never a public URL
+  originalFilename String   @map("original_filename")
+  mimeType         String   @map("mime_type")
+  sizeBytes        BigInt   @map("size_bytes")
+  checksumSha256   String?  @map("checksum_sha256")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  song Song @relation(fields: [songId], references: [id], onDelete: Cascade)
+
+  @@index([songId])
+  @@map("song_uploads")
+}
+
+model AudioAnalysis {
+  id               String   @id @default(cuid())
+  songId           String   @map("song_id")
+  engine           String // engine id, e.g. "python-chord-service"
+  engineVersion    String   @map("engine_version")
+  keySignature     String?  @map("key_signature") // e.g. "D minor"
+  keyConfidence    Float?   @map("key_confidence")
+  bpm              Float?
+  timeSignature    String?  @map("time_signature") // e.g. "4/4"
+  rawResult        Json?    @map("raw_result")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  song         Song               @relation(fields: [songId], references: [id], onDelete: Cascade)
+  chords       DetectedChord[]
+  progressions ChordProgression[]
+  chordSheets  ChordSheet[]
+
+  @@index([songId, createdAt(sort: Desc)])
+  @@map("audio_analysis")
+}
+
+model DetectedChord {
+  id         String       @id @default(cuid())
+  analysisId String       @map("analysis_id")
+  position   Int // order within the song
+  symbol     String // "Dm", "C7", "Gsus4"
+  root       String // "D", "C#"
+  quality    ChordQuality
+  bass       String? // slash-chord bass note
+  startMs    Int          @map("start_ms")
+  endMs      Int          @map("end_ms")
+  confidence Float?
+  section    SongSection?
+
+  analysis AudioAnalysis @relation(fields: [analysisId], references: [id], onDelete: Cascade)
+
+  @@unique([analysisId, position])
+  @@index([analysisId, startMs])
+  @@map("detected_chords")
+}
+
+model ChordProgression {
+  id         String      @id @default(cuid())
+  analysisId String      @map("analysis_id")
+  section    SongSection
+  ordinal    Int // 1st verse, 2nd verse…
+  startMs    Int         @map("start_ms")
+  endMs      Int         @map("end_ms")
+  chords     String[] // ordered chord symbols
+
+  analysis AudioAnalysis @relation(fields: [analysisId], references: [id], onDelete: Cascade)
+
+  @@index([analysisId, startMs])
+  @@map("chord_progressions")
+}
+
+// ─────────────────────────── Chord sheets ───────────────────────────
+
+model ChordSheet {
+  id            String          @id @default(cuid())
+  userId        String          @map("user_id")
+  songId        String?         @map("song_id")
+  analysisId    String?         @map("analysis_id")
+  title         String
+  artist        String?
+  mode          SheetMode
+  source        SheetSource
+  keySignature  String?         @map("key_signature")
+  transpose     Int             @default(0) // semitones relative to detected key
+  bpm           Float?
+  timeSignature String?         @map("time_signature")
+  orientation   PageOrientation @default(PORTRAIT)
+  content       Json // editor document: sections, bars, chords, layout
+  version       Int             @default(1)
+  deletedAt     DateTime?       @map("deleted_at")
+  createdAt     DateTime        @default(now()) @map("created_at")
+  updatedAt     DateTime        @updatedAt @map("updated_at")
+
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  song      Song?             @relation(fields: [songId], references: [id], onDelete: SetNull)
+  analysis  AudioAnalysis?    @relation(fields: [analysisId], references: [id], onDelete: SetNull)
+  pages     ChordSheetPage[]
+  images    ChordSheetImage[]
+  pdfs      GeneratedPdf[]
+  favorites Favorite[]
+  jobs      ProcessingJob[]
+
+  @@index([userId, updatedAt(sort: Desc)])
+  @@index([userId, title])
+  @@index([songId])
+  @@map("chord_sheets")
+}
+
+model ChordSheetPage {
+  id           String   @id @default(cuid())
+  chordSheetId String   @map("chord_sheet_id")
+  pageNumber   Int      @map("page_number")
+  layout       Json // systems per page, bar ranges, spacing
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  chordSheet ChordSheet @relation(fields: [chordSheetId], references: [id], onDelete: Cascade)
+
+  @@unique([chordSheetId, pageNumber])
+  @@map("chord_sheet_pages")
+}
+
+model ChordSheetImage {
+  id           String   @id @default(cuid())
+  chordSheetId String   @map("chord_sheet_id")
+  pageNumber   Int      @map("page_number")
+  storageKey   String   @unique @map("storage_key")
+  mimeType     String   @map("mime_type")
+  width        Int?
+  height       Int?
+  isOriginal   Boolean  @default(true) @map("is_original") // preserved for original-image export
+  ocrResult    Json?    @map("ocr_result")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  chordSheet ChordSheet @relation(fields: [chordSheetId], references: [id], onDelete: Cascade)
+
+  @@index([chordSheetId, pageNumber])
+  @@map("chord_sheet_images")
+}
+
+model GeneratedPdf {
+  id           String          @id @default(cuid())
+  userId       String          @map("user_id")
+  chordSheetId String          @map("chord_sheet_id")
+  kind         PdfKind
+  format       ExportFormat    @default(PDF)
+  pageNumber   Int?            @map("page_number") // set for single-page PNG exports
+  orientation  PageOrientation
+  storageKey   String          @unique @map("storage_key")
+  sizeBytes    BigInt          @map("size_bytes")
+  pageCount    Int             @map("page_count")
+  sheetVersion Int             @map("sheet_version") // sheet version rendered
+  createdAt    DateTime        @default(now()) @map("created_at")
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  chordSheet ChordSheet @relation(fields: [chordSheetId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([chordSheetId])
+  @@map("generated_pdfs")
+}
+
+// ─────────────────────────── Jobs / favorites ───────────────────────────
+
+model ProcessingJob {
+  id           String    @id @default(cuid())
+  userId       String    @map("user_id")
+  type         JobType
+  status       JobStatus @default(PENDING)
+  progress     Int       @default(0) // 0–100
+  songId       String?   @map("song_id")
+  chordSheetId String?   @map("chord_sheet_id")
+  queueJobId   String?   @map("queue_job_id") // id in the Redis queue
+  payload      Json? // job input (validated per JobType)
+  result       Json? // job output, e.g. { analysisId, chordSheetId } or { exportIds }
+  runAfter     DateTime  @default(now()) @map("run_after") // retry backoff for the Postgres queue driver
+  attempts     Int       @default(0)
+  errorMessage String?   @map("error_message")
+  startedAt    DateTime? @map("started_at")
+  finishedAt   DateTime? @map("finished_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  song       Song?       @relation(fields: [songId], references: [id], onDelete: Cascade)
+  chordSheet ChordSheet? @relation(fields: [chordSheetId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([status, runAfter])
+  @@map("processing_jobs")
+}
+
+model Favorite {
+  id           String   @id @default(cuid())
+  userId       String   @map("user_id")
+  songId       String?  @map("song_id")
+  chordSheetId String?  @map("chord_sheet_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  song       Song?       @relation(fields: [songId], references: [id], onDelete: Cascade)
+  chordSheet ChordSheet? @relation(fields: [chordSheetId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, songId])
+  @@unique([userId, chordSheetId])
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("favorites")
+}

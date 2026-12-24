@@ -1,0 +1,19 @@
+# Python engine
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+engine/.cache/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Local tooling / agent files
+.vercel
+web/.agents/
+web/.claude/
+web/.windsurf/
+web/skills-lock.json
+.DS_Store

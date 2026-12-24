@@ -1,0 +1,68 @@
+"use client";
+
+/**
+ * Browser rendering of sheet pages (preview + print). Loads VexFlow and its bundled fonts lazily,
+ * then uses the same layout/renderers as the PDF export, so the preview paginates like the PDF.
+ */
+import type { RenderKind, Orientation } from "@/lib/sheet/layout";
+import type { SheetDocument } from "@/lib/sheet/model";
+
+let fontsReady: Promise<void> | null = null;
+
+const FACES = [
+  { family: "Bravura", weight: "normal" },
+  { family: "Academico", weight: "normal" },
+  { family: "Academico", weight: "bold" },
+];
+
+function faceLoaded(family: string, weight: string) {
+  for (const f of document.fonts) {
+    const w = f.weight === "700" ? "bold" : f.weight === "400" ? "normal" : f.weight;
+    if (f.family.replace(/["']/g, "") === family && w === weight && f.status === "loaded") return true;
+  }
+  return false;
+}
+
+async function ensureFonts() {
+  // Importing the Bravura entry starts loading Bravura + Academico (bundled data URIs). VexFlow adds each
+  // FontFace to document.fonts only once it has loaded, so document.fonts.load() alone can resolve too
+  // early; wait until every face is actually registered and loaded before measuring anything.
+  fontsReady ??= (async () => {
+    const { Element } = await import("vexflow/bravura");
+    const deadline = Date.now() + 10_000;
+    while (!FACES.every((f) => faceLoaded(f.family, f.weight))) {
+      if (Date.now() > deadline) throw new Error("Music fonts did not load. Reload the page to try again.");
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await document.fonts.ready;
+    // Anything measured before the fonts arrived used fallback metrics.
+    Element.clearTextMeasurementCache();
+  })();
+  try {
+    await fontsReady;
+  } catch (err) {
+    fontsReady = null;
+    throw err;
+  }
+}
+
+export async function renderSheetPagesInBrowser(
+  doc: SheetDocument,
+  kind: RenderKind,
+  orientation?: Orientation,
+): Promise<{ svgs: SVGSVGElement[]; pageCount: number }> {
+  await ensureFonts();
+  const [{ layoutSheet }, { renderNotationPage }, { renderChartPage }] = await Promise.all([
+    import("@/lib/sheet/layout"),
+    import("@/lib/sheet/notation"),
+    import("@/lib/sheet/chart"),
+  ]);
+  const layout = layoutSheet(doc, { kind, orientation });
+  const svgs = layout.pages.map((_, i) => {
+    const svg = kind === "NOTATION" ? renderNotationPage(document, doc, layout, i) : renderChartPage(document, doc, layout, i);
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", `${doc.title}, page ${i + 1} of ${layout.pages.length}`);
+    return svg;
+  });
+  return { svgs, pageCount: layout.pages.length };
+}
