@@ -46,3 +46,6 @@ next-env.d.ts
 
 # local object storage (dev)
 /.storage
+
+.vercel
+.env*
