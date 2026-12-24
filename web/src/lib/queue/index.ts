@@ -54,9 +54,18 @@ export async function createJobRow<T extends JobType>(
   return { jobId: row.id };
 }
 
-/** Hand a PENDING row to the active driver. No-op for Postgres (the worker polls). */
+/**
+ * Hand a PENDING row to the active driver. Postgres: the worker polls; on Vercel (no worker
+ * process) the serverless runner is kicked instead — see ./inline-runner.ts.
+ */
 export async function dispatchJob(jobId: string): Promise<void> {
-  if (queueDriver() !== "bullmq") return;
+  if (queueDriver() !== "bullmq") {
+    if (process.env.VERCEL) {
+      const { kickJobRunner } = await import("./inline-runner");
+      kickJobRunner(`dispatch:${jobId}`);
+    }
+    return;
+  }
   const row = await db().processingJob.findUnique({ where: { id: jobId }, select: { id: true, type: true, payload: true } });
   if (!row) return;
   const { bullDispatch } = await import("./bullmq-driver");

@@ -11,6 +11,7 @@
  */
 import { z } from "zod";
 import { ApiError, enforceRateLimit, requireUserId, withApi } from "@/lib/api";
+import { kickIfUserHasPendingJobs } from "@/lib/queue/inline-runner";
 import { getJobsForUser, TERMINAL_STATUSES, type JobStatusDto } from "@/lib/data/jobs";
 import { logger } from "@/lib/logger";
 
@@ -25,6 +26,7 @@ export const GET = withApi(async (req) => {
   const parsed = idsSchema.safeParse([...new Set((req.nextUrl.searchParams.get("ids") ?? "").split(",").filter(Boolean))]);
   if (!parsed.success) throw new ApiError(400, "invalid_request", "Pass 1–20 job ids as ?ids=a,b,c.");
   const ids = parsed.data;
+  await kickIfUserHasPendingJobs(userId, { immediate: true });
 
   const encoder = new TextEncoder();
   const signal = req.signal;
