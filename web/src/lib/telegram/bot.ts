@@ -15,6 +15,7 @@ import type { ObjectStorage } from "@/lib/storage/types";
 import { BOT_API_DOWNLOAD_LIMIT_BYTES, SUPPORTED_FORMATS_LABEL, checkAudio, formatMb, titleFromFile } from "./audio";
 import { escapeHtml } from "./format";
 import { ingestAudio } from "./ingest";
+import { BOT_LOGIN_CALLBACK_RE, BOT_LOGIN_START_PREFIX, type BotLoginRepo } from "./bot-login";
 import { START_PARAM_PREFIX, verifyLinkToken } from "./link-token";
 import { requestSheetPdf, sendPdfDocument } from "./pdf";
 import type { LinkedTelegram, TelegramRepo } from "./types";
@@ -37,6 +38,8 @@ export interface BotDeps {
   /** Secret used to verify account-link tokens (AUTH_SECRET). */
   linkSecret: string;
   repo: TelegramRepo;
+  /** Website sign-in confirmed in the bot (optional; disabled when absent). */
+  loginRepo?: BotLoginRepo;
   storage: Pick<ObjectStorage, "put" | "delete" | "getBuffer">;
   enqueue: EnqueueFn;
   rateLimit: RateLimitFn;
@@ -137,6 +140,26 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
   // ── /start [link_<token>] ─────────────────────────────────────────────
   bot.command("start", async (ctx) => {
     const payload = typeof ctx.match === "string" ? ctx.match.trim() : "";
+    if (payload.startsWith(BOT_LOGIN_START_PREFIX) && ctx.from && deps.loginRepo) {
+      const claimed = await deps.loginRepo.claim(payload.slice(BOT_LOGIN_START_PREFIX.length), BigInt(ctx.from.id));
+      if (!claimed) {
+        log("warn", "telegram.login.rejected", {});
+        await ctx.reply("That sign-in link has expired or was already used. Go back to the website and tap “Log in with Telegram” again.");
+        return;
+      }
+      await ctx.reply(
+        [
+          "<b>Sign in to AI Song Chord Generator?</b>",
+          "",
+          "Tap <b>Confirm</b> only if you just clicked “Log in with Telegram” on the website yourself.",
+        ].join("\n"),
+        {
+          parse_mode: "HTML",
+          reply_markup: new InlineKeyboard().text("✅ Confirm", `tgl:ok:${claimed.id}`).text("Cancel", `tgl:no:${claimed.id}`),
+        },
+      );
+      return;
+    }
     if (payload.startsWith(START_PARAM_PREFIX) && ctx.from && ctx.chat) {
       const verified = verifyLinkToken(payload.slice(START_PARAM_PREFIX.length), deps.linkSecret);
       if (!verified.ok) {
@@ -278,6 +301,34 @@ export function createBot(deps: BotDeps): Bot<BotContext> {
       return;
     }
     await ctx.reply(ctx.account ? "Send me a song as an audio file and I'll find its chords. /help for more." : "Send /start to get going.");
+  });
+
+  // ── Callback: "tgl:ok|no:<requestId>" (website sign-in) ─────────────
+  bot.callbackQuery(BOT_LOGIN_CALLBACK_RE, async (ctx) => {
+    if (!deps.loginRepo || !ctx.from) {
+      await ctx.answerCallbackQuery();
+      return;
+    }
+    const [, action, id] = ctx.match;
+    if (action === "no") {
+      await deps.loginRepo.cancel(id, BigInt(ctx.from.id));
+      await ctx.answerCallbackQuery({ text: "Cancelled." });
+      await ctx.editMessageText("Sign-in cancelled.").catch(() => undefined);
+      return;
+    }
+    const ok = await deps.loginRepo.confirm(id, {
+      id: ctx.from.id,
+      first_name: ctx.from.first_name,
+      last_name: ctx.from.last_name,
+      username: ctx.from.username,
+    });
+    log("info", "telegram.login.confirm", { ok });
+    if (!ok) {
+      await ctx.answerCallbackQuery({ text: "This sign-in request has expired. Start again on the website." });
+      return;
+    }
+    await ctx.answerCallbackQuery({ text: "Signed in!" });
+    await ctx.editMessageText("✅ You're signed in. Go back to your browser.").catch(() => undefined);
   });
 
   // ── Callback: "pdf:<sheetId>" ─────────────────────────────────────────

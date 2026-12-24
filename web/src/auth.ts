@@ -7,6 +7,8 @@ import { db } from "@/lib/db";
 import { isGoogleConfigured, isTelegramConfigured } from "@/lib/env";
 import { verifyTelegramInitData, verifyTelegramLogin } from "@/lib/auth/telegram";
 import { MINIAPP_INIT_DATA_MAX_AGE_SECONDS, MINIAPP_PROVIDER_ID } from "@/lib/telegram/miniapp";
+import { BOT_LOGIN_COOKIE, BOT_LOGIN_PROVIDER_ID, readCookie } from "@/lib/telegram/bot-login";
+import { consumeBotLogin } from "@/lib/telegram/bot-login-repo";
 import { logger } from "@/lib/logger";
 
 const TELEGRAM_FIELDS = ["id", "first_name", "last_name", "username", "photo_url", "auth_date", "hash"] as const;
@@ -65,6 +67,22 @@ function buildProviders(): NextAuthConfig["providers"] {
             return null;
           }
           const user = await upsertTelegramUser(result.user);
+          return { id: user.id, name: user.name, email: user.email, image: user.image };
+        },
+      }),
+      // Website sign-in confirmed in the bot (works without BotFather /setdomain). The browser's
+      // HttpOnly poll-secret cookie identifies the confirmed, single-use request.
+      Credentials({
+        id: BOT_LOGIN_PROVIDER_ID,
+        name: "Telegram (bot)",
+        credentials: {},
+        async authorize(_credentials, request) {
+          const profile = await consumeBotLogin(readCookie(request.headers.get("cookie"), BOT_LOGIN_COOKIE));
+          if (!profile) {
+            logger.warn("auth.telegram_bot.rejected", {});
+            return null;
+          }
+          const user = await upsertTelegramUser(profile);
           return { id: user.id, name: user.name, email: user.email, image: user.image };
         },
       }),

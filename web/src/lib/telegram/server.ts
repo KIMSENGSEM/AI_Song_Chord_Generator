@@ -10,6 +10,7 @@ import { createBot, type BotContext, type BotDeps } from "./bot";
 import { telegramConfig } from "./config";
 import { downloadTelegramFile } from "./download";
 import { createNotifier, type NotifyResult } from "./notify";
+import { prismaBotLoginRepo } from "./bot-login-repo";
 import { prismaTelegramRepo } from "./repo";
 
 /**
@@ -32,6 +33,7 @@ export function buildBotDeps(): BotDeps | null {
     appUrl: cfg.appUrl,
     linkSecret: env().AUTH_SECRET,
     repo: prismaTelegramRepo,
+    loginRepo: prismaBotLoginRepo,
     storage: getStorage(),
     enqueue: enqueueJob,
     rateLimit,

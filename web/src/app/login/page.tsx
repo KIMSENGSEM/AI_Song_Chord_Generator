@@ -4,7 +4,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSession, signIn } from "@/auth";
 import { Brand } from "@/components/brand";
-import { TelegramLoginButton } from "@/components/auth/telegram-login-button";
+import { TelegramBotLoginButton } from "@/components/auth/telegram-bot-login-button";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -90,24 +90,10 @@ async function SignInOptions({
       )}
 
       {telegram && (
-        <>
-          <TelegramLoginButton
-            botUsername={process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME!}
-            callbackUrl={callbackUrl}
-          />
-          <p className="text-center text-sm text-muted-foreground">
-            On your phone, or if the button doesn&apos;t appear:{" "}
-            <a
-              href={`https://t.me/${process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME!.replace(/^@/, "")}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-medium text-primary underline-offset-4 hover:underline"
-            >
-              open @{process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME!.replace(/^@/, "")} in Telegram
-            </a>{" "}
-            and tap <span className="font-medium">Open app</span>.
-          </p>
-        </>
+        <TelegramBotLoginButton
+          botUsername={process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME!}
+          callbackUrl={callbackUrl}
+        />
       )}
 
       {!google && !telegram && (
