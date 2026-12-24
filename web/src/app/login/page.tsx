@@ -90,10 +90,24 @@ async function SignInOptions({
       )}
 
       {telegram && (
-        <TelegramLoginButton
-          botUsername={process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME!}
-          callbackUrl={callbackUrl}
-        />
+        <>
+          <TelegramLoginButton
+            botUsername={process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME!}
+            callbackUrl={callbackUrl}
+          />
+          <p className="text-center text-sm text-muted-foreground">
+            On your phone, or if the button doesn&apos;t appear:{" "}
+            <a
+              href={`https://t.me/${process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME!.replace(/^@/, "")}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-primary underline-offset-4 hover:underline"
+            >
+              open @{process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME!.replace(/^@/, "")} in Telegram
+            </a>{" "}
+            and tap <span className="font-medium">Open app</span>.
+          </p>
+        </>
       )}
 
       {!google && !telegram && (
