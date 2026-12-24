@@ -37,6 +37,8 @@ const schema = z.object({
   STORAGE_FORCE_PATH_STYLE: z.enum(["true", "false"]).default("false"),
   /** Local driver only (used when STORAGE_BUCKET is unset): directory for stored files. Default: <cwd>/.storage */
   STORAGE_LOCAL_DIR: z.string().optional(),
+  /** Vercel Blob (private store). Used when S3 is not configured. */
+  BLOB_READ_WRITE_TOKEN: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
 
   ANALYSIS_ENGINE_URL: z.string().url().optional(),
   ANALYSIS_ENGINE_TOKEN: z.string().optional(),
@@ -68,6 +70,8 @@ export function env(): Env {
 
 export const isGoogleConfigured = () => Boolean(process.env.AUTH_GOOGLE_ID && process.env.AUTH_GOOGLE_SECRET);
 /** S3-compatible storage is used when bucket and credentials are set; otherwise the local driver. */
+export const isBlobConfigured = () => Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+
 export const isS3Configured = () =>
   Boolean(process.env.STORAGE_BUCKET && process.env.STORAGE_ACCESS_KEY_ID && process.env.STORAGE_SECRET_ACCESS_KEY);
 export const isTelegramConfigured = () =>

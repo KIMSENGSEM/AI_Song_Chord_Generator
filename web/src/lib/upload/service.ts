@@ -14,7 +14,7 @@ import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { logger } from "@/lib/logger";
 import { createJobRow, dispatchJob, markUploaded } from "@/lib/queue";
-import { getS3Storage, getStorage, storageKeys } from "@/lib/storage";
+import { getPresignStorage, getStorage, storageKeys } from "@/lib/storage";
 import { newId } from "@/lib/ids";
 import { AUDIO_MIME, SNIFF_BYTES, checkAudioFile, detectAudioFormat, extensionOf, formatMatchesExtension } from "./audio-format";
 import { InspectingStream, UploadRejectedError } from "./inspect-stream";
@@ -128,9 +128,9 @@ export async function uploadAudioStream(
   }
 }
 
-/** S3 only: create the song + UPLOADING job and return a presigned PUT URL plus a completion token. */
+/** S3 or Blob: create the song + UPLOADING job and return a presigned PUT URL plus a completion token. */
 export async function presignAudioUpload(userId: string, input: SongMeta & { size: number }) {
-  const s3 = getS3Storage();
+  const s3 = getPresignStorage();
   if (!s3) return null;
   const filename = cleanFilename(input.filename);
   const ext = requireExtension(filename);
@@ -149,7 +149,7 @@ export async function presignAudioUpload(userId: string, input: SongMeta & { siz
     return createJobRow(tx, userId, "AUDIO_ANALYSIS", { songId, uploadId }, { songId, status: "UPLOADING" });
   });
   const expiresIn = 15 * 60;
-  const uploadUrl = await s3.presignPut(key, { contentType: mimeType, expiresIn });
+  const uploadUrl = await s3.presignPut(key, { contentType: mimeType, expiresIn, maxBytes: maxUploadBytes() });
   const uploadToken = signUploadToken(uploadTokenKey(env().AUTH_SECRET), {
     uid: userId, songId, uploadId, jobId, key, filename, mimeType, size: input.size,
     exp: Math.floor(Date.now() / 1000) + expiresIn + 300,

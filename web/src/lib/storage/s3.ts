@@ -130,7 +130,7 @@ export class S3Storage implements ObjectStorage {
    * Presigned PUT for direct browser uploads. The browser must send exactly this Content-Type.
    * The bucket needs a CORS rule allowing PUT from APP_URL.
    */
-  async presignPut(key: string, opts: { contentType: string; expiresIn?: number }): Promise<string> {
+  async presignPut(key: string, opts: { contentType: string; expiresIn?: number; maxBytes?: number }): Promise<string> {
     assertKey(key);
     return getSignedUrl(
       this.client,

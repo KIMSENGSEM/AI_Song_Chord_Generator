@@ -1,6 +1,6 @@
 /**
  * Object storage contract (owned by the Platform team; implemented in ./index.ts).
- * Drivers: "s3" (AWS S3 / Cloudflare R2 / MinIO) and "local" (dev: files under STORAGE_LOCAL_DIR,
+ * Drivers: "s3" (AWS S3 / Cloudflare R2 / MinIO), "blob" (Vercel Blob, private store) and "local" (dev: files under STORAGE_LOCAL_DIR,
  * served through an HMAC-signed, expiring route). Buckets are private: never build public URLs.
  */
 import type { Readable } from "node:stream";
@@ -19,7 +19,7 @@ export interface SignedUrlOptions {
 }
 
 export interface ObjectStorage {
-  readonly driver: "s3" | "local";
+  readonly driver: "s3" | "blob" | "local";
   put(key: string, body: Buffer | Uint8Array | Readable, opts: PutOptions): Promise<{ key: string; size: number }>;
   getBuffer(key: string): Promise<Buffer>;
   delete(key: string): Promise<void>;

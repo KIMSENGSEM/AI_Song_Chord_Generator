@@ -3,15 +3,17 @@
  *
  * - S3 driver when STORAGE_BUCKET + STORAGE_ACCESS_KEY_ID + STORAGE_SECRET_ACCESS_KEY are set
  *   (works with AWS S3, Cloudflare R2 and MinIO via STORAGE_ENDPOINT / STORAGE_FORCE_PATH_STYLE).
+ * - Vercel Blob driver when BLOB_READ_WRITE_TOKEN is set (private store, presigned URLs).
  * - Otherwise the local driver: files under STORAGE_LOCAL_DIR (default ./.storage), served through
  *   HMAC-signed, expiring `/api/files/<key>` URLs.
  */
 import "server-only";
 import path from "node:path";
-import { env, isS3Configured } from "@/lib/env";
+import { env, isBlobConfigured, isS3Configured } from "@/lib/env";
 import type { ObjectStorage } from "./types";
 import { LocalStorage, type StoredObjectInfo } from "./local";
 import { S3Storage } from "./s3";
+import { BlobStorage } from "./blob";
 import { deriveSigningKey } from "./signing";
 
 export type { ObjectStorage, PutOptions, SignedUrlOptions } from "./types";
@@ -24,12 +26,13 @@ export interface PlatformStorage extends ObjectStorage {
   getRange(key: string, start: number, endInclusive: number): Promise<Buffer>;
 }
 
-const globalForStorage = globalThis as unknown as { platformStorage?: LocalStorage | S3Storage };
+type AnyStorage = LocalStorage | S3Storage | BlobStorage;
+const globalForStorage = globalThis as unknown as { platformStorage?: AnyStorage };
 
 export function getStorage(): PlatformStorage {
   if (globalForStorage.platformStorage) return globalForStorage.platformStorage;
   const e = env();
-  let storage: LocalStorage | S3Storage;
+  let storage: AnyStorage;
   if (isS3Configured()) {
     storage = new S3Storage({
       bucket: e.STORAGE_BUCKET!,
@@ -39,6 +42,8 @@ export function getStorage(): PlatformStorage {
       secretAccessKey: e.STORAGE_SECRET_ACCESS_KEY!,
       forcePathStyle: e.STORAGE_FORCE_PATH_STYLE === "true",
     });
+  } else if (isBlobConfigured()) {
+    storage = new BlobStorage(e.BLOB_READ_WRITE_TOKEN);
   } else {
     storage = new LocalStorage(localStorageRoot(), localSigningKey(), e.APP_URL);
   }
@@ -46,10 +51,16 @@ export function getStorage(): PlatformStorage {
   return storage;
 }
 
-/** The S3 driver when configured (presigned direct uploads), else null. */
+/** The S3 driver when configured, else null. */
 export function getS3Storage(): S3Storage | null {
   const s = getStorage();
   return s instanceof S3Storage ? s : null;
+}
+
+/** A driver that supports presigned direct browser uploads (S3 or Blob), else null. */
+export function getPresignStorage(): S3Storage | BlobStorage | null {
+  const s = getStorage();
+  return s instanceof S3Storage || s instanceof BlobStorage ? s : null;
 }
 
 /** The local driver when active (used by /api/files), else null. */

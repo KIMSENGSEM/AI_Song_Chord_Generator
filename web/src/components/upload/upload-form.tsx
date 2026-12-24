@@ -121,7 +121,7 @@ export function UploadForm({ maxMb, preferDirect }: { maxMb: number; preferDirec
     return JSON.parse(res.text) as Created;
   };
 
-  /** S3: presign → PUT straight to the bucket → complete. Falls back to the app route when unavailable. */
+  /** S3 / Vercel Blob: presign → PUT straight to storage → complete. Falls back to the app route when unavailable. */
   const uploadPresigned = async (f: File): Promise<Created> => {
     let presigned: { uploadUrl: string; uploadToken: string; headers: Record<string, string> };
     try {
