@@ -9,7 +9,17 @@ const nextConfig: NextConfig = {
   // Files read from disk at runtime (not imported), so the tracer can't see them: VexFlow's font modules
   // used by PDF/PNG export (src/lib/sheet/export.ts). Jobs run inside API routes on Vercel.
   outputFileTracingIncludes: {
-    "/api/**": ["./node_modules/vexflow/build/esm/src/fonts/*.js"],
+    "/api/**": [
+      "./node_modules/vexflow/build/esm/src/fonts/*.js",
+      // tesseract.js runs OCR in a worker thread whose files are loaded only from inside that thread,
+      // so the tracer never sees them. Ship the worker script, its helpers and every engine build: the
+      // worker picks a build at runtime (SIMD support, LSTM or not), so a partial set fails on some hosts.
+      "./node_modules/tesseract.js/src/**/*.js",
+      "./node_modules/tesseract.js-core/*",
+      "./node_modules/wasm-feature-detect/**/*",
+      "./node_modules/bmp-js/**/*",
+      "./node_modules/zlibjs/**/*",
+    ],
   },
   turbopack: {
     rules: {
