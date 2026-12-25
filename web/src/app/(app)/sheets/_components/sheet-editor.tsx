@@ -47,6 +47,7 @@ import { cn } from "@/lib/utils";
 import { BarEditor } from "./bar-editor";
 import { ExportPanel } from "./export-panel";
 import { SheetPreview } from "./sheet-preview";
+import { SymbolGuide } from "./symbol-guide";
 
 type SheetMode = "CHORD_SHEET" | "NOTATION" | "IMAGE_IMPORT";
 type SaveState = "saved" | "dirty" | "saving" | "conflict" | "error";
@@ -70,6 +71,7 @@ export function SheetEditor({ sheet }: { sheet: EditorSheet }) {
   const [mode, setMode] = useState<SheetMode>(sheet.mode);
   const [saveState, setSaveState] = useState<SaveState>("saved");
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [printGuide, setPrintGuide] = useState(false);
   const [selected, setSelected] = useState<{ s: number; b: number } | null>(null);
   const reduce = useReducedMotion();
 
@@ -209,7 +211,7 @@ export function SheetEditor({ sheet }: { sheet: EditorSheet }) {
           <Redo2 aria-hidden />
         </Button>
         <a
-          href={`/sheets/${sheet.id}/print?kind=${previewKind}`}
+          href={`/sheets/${sheet.id}/print?kind=${previewKind}${printGuide ? "&guide=1" : ""}`}
           target="_blank"
           rel="noopener"
           className={buttonVariants({ variant: "outline", size: "sm" })}
@@ -217,6 +219,10 @@ export function SheetEditor({ sheet }: { sheet: EditorSheet }) {
         >
           <Printer aria-hidden /> Print
         </a>
+        <label className="flex items-center gap-1.5 text-xs" title="Add the symbol guide (សញ្ញាភ្លេង) as the last printed page">
+          <input type="checkbox" className="accent-primary" checked={printGuide} onChange={(e) => setPrintGuide(e.target.checked)} />
+          Print symbol guide
+        </label>
       </div>
 
       {!sheet.contentValid && (
@@ -284,6 +290,60 @@ export function SheetEditor({ sheet }: { sheet: EditorSheet }) {
                   maxLength={200}
                   placeholder="Printed at the bottom of the last page, e.g. arranger and date"
                   onChange={(e) => apply((d) => ({ ...d, credit: e.target.value || undefined }), "credit")}
+                />
+              </Field>
+              <Field label="Arranger" id="arranger">
+                <Input
+                  id="arranger"
+                  value={doc.arranger ?? ""}
+                  maxLength={200}
+                  placeholder="Printed in the one-line header"
+                  onChange={(e) => apply((d) => ({ ...d, arranger: e.target.value || undefined }), "arranger")}
+                />
+              </Field>
+              <Field label="Arranger label" id="arrangerLabel">
+                <Input
+                  id="arrangerLabel"
+                  value={doc.arrangerLabel ?? ""}
+                  maxLength={40}
+                  placeholder="Arr. (e.g. សម្រួលតន្ត្រី)"
+                  onChange={(e) => apply((d) => ({ ...d, arrangerLabel: e.target.value || undefined }), "arrangerLabel")}
+                />
+              </Field>
+              <Field label="Singer" id="singer">
+                <Input
+                  id="singer"
+                  value={doc.singer ?? ""}
+                  maxLength={200}
+                  placeholder="Falls back to the artist"
+                  onChange={(e) => apply((d) => ({ ...d, singer: e.target.value || undefined }), "singer")}
+                />
+              </Field>
+              <Field label="Singer label" id="singerLabel">
+                <Input
+                  id="singerLabel"
+                  value={doc.singerLabel ?? ""}
+                  maxLength={40}
+                  placeholder="Singer (e.g. ច្រៀង)"
+                  onChange={(e) => apply((d) => ({ ...d, singerLabel: e.target.value || undefined }), "singerLabel")}
+                />
+              </Field>
+              <Field label="Title label" id="titleLabel">
+                <Input
+                  id="titleLabel"
+                  value={doc.titleLabel ?? ""}
+                  maxLength={40}
+                  placeholder="e.g. បទ (one-line header)"
+                  onChange={(e) => apply((d) => ({ ...d, titleLabel: e.target.value || undefined }), "titleLabel")}
+                />
+              </Field>
+              <Field label="Header note" id="headerNote">
+                <Input
+                  id="headerNote"
+                  value={doc.headerNote ?? ""}
+                  maxLength={120}
+                  placeholder="e.g. a phone number — printed as typed"
+                  onChange={(e) => apply((d) => ({ ...d, headerNote: e.target.value || undefined }), "headerNote")}
                 />
               </Field>
               <Field label="Tempo (BPM)" id="bpm">
@@ -444,7 +504,7 @@ export function SheetEditor({ sheet }: { sheet: EditorSheet }) {
                   </Field>
                   <Field label="Play" id={`repeat-${section.id}`}>
                     <select id={`repeat-${section.id}`} className={selectClass} value={section.repeat} onChange={(e) => apply((d) => updateSection(d, si, { repeat: Number(e.target.value) }))}>
-                      {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => (
                         <option key={n} value={n}>
                           {n === 1 ? "once" : `${n}×`}
                         </option>
@@ -584,7 +644,7 @@ export function SheetEditor({ sheet }: { sheet: EditorSheet }) {
               value={doc.layout.barsPerSystem}
               onChange={(e) => apply((d) => ({ ...d, layout: { ...d.layout, barsPerSystem: Number(e.target.value) } }))}
             >
-              {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => (
                 <option key={n} value={n}>
                   {n} bars / line
                 </option>
@@ -599,6 +659,34 @@ export function SheetEditor({ sheet }: { sheet: EditorSheet }) {
               <option value="leadsheet">Lead sheet look</option>
               <option value="modern">Modern look</option>
             </select>
+            <select
+              aria-label="Header"
+              className={selectClass}
+              value={doc.layout.header ?? "centered"}
+              onChange={(e) => apply((d) => ({ ...d, layout: { ...d.layout, header: e.target.value as "centered" | "line" } }))}
+            >
+              <option value="centered">Centred title</option>
+              <option value="line">One-line header</option>
+            </select>
+            <select
+              aria-label="Bars without melody"
+              className={selectClass}
+              value={doc.layout.emptyBars ?? "auto"}
+              onChange={(e) => apply((d) => ({ ...d, layout: { ...d.layout, emptyBars: e.target.value as "auto" | "rest" | "blank" } }))}
+            >
+              <option value="auto">Empty bars: auto</option>
+              <option value="rest">Empty bars: whole rest</option>
+              <option value="blank">Empty bars: blank</option>
+            </select>
+            <label className="flex items-center gap-1.5 text-sm" title={doc.bpm ? undefined : "Set the tempo (BPM) to print it"}>
+              <input
+                type="checkbox"
+                className="accent-primary"
+                checked={doc.layout.tempoMark ?? false}
+                onChange={(e) => apply((d) => ({ ...d, layout: { ...d.layout, tempoMark: e.target.checked } }))}
+              />
+              ♩ = BPM
+            </label>
             <select
               aria-label="Paper"
               className={selectClass}
@@ -636,6 +724,7 @@ export function SheetEditor({ sheet }: { sheet: EditorSheet }) {
             <ExportPanel sheetId={sheet.id} orientation={doc.layout.orientation} hasImages={sheet.originalImageCount > 0} ensureSaved={() => save()} />
           </div>
           <SheetPreview doc={doc} kind={previewKind} />
+          <SymbolGuide />
         </div>
       </div>
     </div>

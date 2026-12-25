@@ -2,7 +2,7 @@
  * Pure editing operations on a SheetDocument plus an undo/redo history. Used by the editor UI;
  * every operation returns a new document and never mutates its input.
  */
-import { normalizeChord } from "./chords";
+import { normalizeChord, splitHoldSuffix } from "./chords";
 import { SECTION_KINDS, type Bar, type ChordPlacement, type Section, type SheetDocument } from "./model";
 
 export type SectionKind = (typeof SECTION_KINDS)[number];
@@ -116,9 +116,13 @@ export type BarPatch = Partial<{
   repeatStart: boolean | null;
   repeatEnd: number | null;
   text: string | null;
+  cue: string | null;
+  simile: boolean | null;
+  simile2: boolean | null;
+  doubleBarEnd: boolean | null;
 }>;
 
-const CLEARABLE = ["melody", "marks", "volta", "rehearsal", "repeatStart", "repeatEnd", "text"] as const;
+const CLEARABLE = ["melody", "marks", "volta", "rehearsal", "repeatStart", "repeatEnd", "text", "cue", "simile", "simile2", "doubleBarEnd"] as const;
 
 export function updateBar(doc: SheetDocument, sectionIndex: number, barIndex: number, patch: BarPatch): SheetDocument {
   return mapSection(doc, sectionIndex, (s) => ({
@@ -149,6 +153,14 @@ export interface ChordInputIssue {
  * Validate chord inputs for a bar: symbols must parse (or be "N.C."), beats must be inside the bar
  * and unique. Returns normalized placements when valid.
  */
+/** Normalize a chord, keeping a held-chord suffix ("G •–", typed "G.-" or "G •-") in its canonical form. */
+function normalizeHeld(raw: string): string | null {
+  const hold = splitHoldSuffix(raw);
+  if (!hold) return normalizeChord(raw);
+  const chord = normalizeChord(hold.chord);
+  return chord ? `${chord} \u2022\u2013` : null;
+}
+
 export function validateBarChords(
   inputs: { symbol: string; beat: number }[],
   beatsPerBar: number,
@@ -159,7 +171,7 @@ export function validateBarChords(
   inputs.forEach((c, index) => {
     const raw = c.symbol.trim();
     if (!raw) return issues.push({ index, message: "Enter a chord, e.g. Am7 or C/E." });
-    const symbol = /^n\.?c\.?$/i.test(raw) ? "N.C." : normalizeChord(raw);
+    const symbol = /^n\.?c\.?$/i.test(raw) ? "N.C." : raw === "%" ? "%" : normalizeHeld(raw);
     if (!symbol) return issues.push({ index, message: `“${raw}” is not a chord we recognise.` });
     if (symbol.length > 16) return issues.push({ index, message: "Chord name is too long." });
     if (!Number.isFinite(c.beat) || c.beat < 1 || c.beat >= beatsPerBar + 1) {

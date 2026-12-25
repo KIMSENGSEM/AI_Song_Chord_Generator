@@ -9,6 +9,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import type { AnalysisResult, SongSection } from "@/lib/analysis/engine";
 import { EngineNotConfiguredError, getEngine } from "@/lib/analysis/engine";
 import { ensureEnginesRegistered } from "@/lib/analysis/http-engine";
+import type { MelodyQuality } from "@/lib/analysis/melody-quantize";
 import { analysisToSheet } from "@/lib/analysis/to-sheet";
 import { db } from "@/lib/db";
 import { logger } from "@/lib/logger";
@@ -146,7 +147,25 @@ export const audioAnalysisHandler: JobHandler<"AUDIO_ANALYSIS"> = async (ctx) =>
   if (ctx.signal.aborted) throw ctx.signal.reason ?? new Error("aborted");
   await ctx.progress(90);
 
-  const sheet = analysisToSheet(result, { title: song.title, artist: song.artist ?? undefined });
+  // Melody verdict (readable lead sheet or none): logged, and kept next to the engine result in
+  // raw_result (free JSON) so an omitted melody can be explained later.
+  let melodyQuality: MelodyQuality | undefined;
+  const sheet = analysisToSheet(
+    result,
+    { title: song.title, artist: song.artist ?? undefined },
+    { onMelody: (q) => (melodyQuality = q) },
+  );
+  if (melodyQuality) {
+    const q = melodyQuality;
+    logger.info(q.ok ? "analysis.melody_kept" : "analysis.melody_omitted", {
+      jobId: ctx.jobId,
+      reason: q.reason,
+      score: Math.round(q.score * 100) / 100,
+      events: q.events,
+      barsWithMelody: q.barsWithMelody,
+      gatedBars: q.gatedBars,
+    });
+  }
   const chordRows = buildChordRows(result);
   const progressionRows = buildProgressionRows(result);
   const keySignature = keySignatureText(result.key);
@@ -162,7 +181,7 @@ export const audioAnalysisHandler: JobHandler<"AUDIO_ANALYSIS"> = async (ctx) =>
         keyConfidence: result.key?.confidence ?? null,
         bpm: result.bpm ?? null,
         timeSignature: result.timeSignature ?? null,
-        rawResult: result as unknown as Prisma.InputJsonValue,
+        rawResult: (melodyQuality ? { ...result, melodyQuality } : result) as unknown as Prisma.InputJsonValue,
       },
       select: { id: true },
     });

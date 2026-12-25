@@ -86,13 +86,15 @@ export async function renderSheetPagesInBrowser(
   doc: SheetDocument,
   kind: RenderKind,
   orientation?: Orientation,
+  opts: { symbolGuide?: boolean } = {},
 ): Promise<{ svgs: SVGSVGElement[]; pageCount: number }> {
   await ensureFonts();
-  if (docNeedsKhmerFont(doc)) await ensureKhmerFont();
-  const [{ layoutSheet }, { renderNotationPage }, { renderChartPage }] = await Promise.all([
+  if (docNeedsKhmerFont(doc) || opts.symbolGuide) await ensureKhmerFont();
+  const [{ layoutSheet }, { renderNotationPage }, { renderChartPage }, { renderSymbolGuidePage }] = await Promise.all([
     import("@/lib/sheet/layout"),
     import("@/lib/sheet/notation"),
     import("@/lib/sheet/chart"),
+    import("@/lib/sheet/guide"),
   ]);
   const layout = layoutSheet(doc, { kind, orientation });
   const svgs = layout.pages.map((_, i) => {
@@ -101,5 +103,16 @@ export async function renderSheetPagesInBrowser(
     svg.setAttribute("aria-label", `${doc.title}, page ${i + 1} of ${layout.pages.length}`);
     return svg;
   });
-  return { svgs, pageCount: layout.pages.length };
+  if (opts.symbolGuide) {
+    const guide = renderSymbolGuidePage(document, layout);
+    guide.setAttribute("role", "img");
+    guide.setAttribute("aria-label", "Symbol guide");
+    svgs.push(guide);
+  }
+  return { svgs, pageCount: svgs.length };
+}
+
+/** Load Bravura (music glyphs) and Battambang (Khmer) for HTML that shows symbols, e.g. the symbol guide. */
+export async function ensureGuideFonts(): Promise<void> {
+  await Promise.all([ensureFonts(), ensureKhmerFont()]);
 }

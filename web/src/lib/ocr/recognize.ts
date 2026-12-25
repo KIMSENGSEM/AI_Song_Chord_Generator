@@ -6,7 +6,10 @@
  *     `eng.traineddata.gz` (LSTM "best_int" model, ~2.9 MB) from the jsDelivr CDN
  *     (`https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng/4.0.0_best_int`) and writes it to
  *     `cachePath`. Later runs read the cached file and need no network.
- *   - We cache under `OCR_CACHE_DIR` (default `node_modules/.cache/tesseract`, already gitignored).
+ *   - We cache under `OCR_CACHE_DIR` (default `node_modules/.cache/tesseract`, already gitignored;
+ *     on Vercel, where only /tmp is writable, `/tmp/tesseract`).
+ *   - Only English is loaded. Khmer (`khm`, ~1.4 MB) was tried on a handwritten band-sheet header and
+ *     did not read the printed Khmer labels reliably, so header labels are left for the user.
  *   - Offline / air-gapped: set `OCR_LANG_PATH` to a local directory (or your own HTTPS mirror)
  *     containing `eng.traineddata.gz`; tesseract.js then reads it from there instead of the CDN.
  *
@@ -14,14 +17,17 @@
  * PDF text layer) → group words into lines → classify lines (title / artist / section / chords /
  * lyrics / text) → chord tokens with boxes → bar layout (staff bar lines, "|" separators, spacing).
  */
+import os from "node:os";
 import path from "node:path";
+import { logger } from "@/lib/logger";
 import { createWorker, OEM, PSM, type Worker } from "tesseract.js";
-import { classifyLine, parseSectionMarker, parseSheetMeta, type ClassifiedToken } from "./chords";
+import { classifyLine, parseCue, parseSectionMarker, parseSheetMeta, parseTempoMark, stripPhoneNumbers, type ClassifiedToken } from "./chords";
 import { bitmapToPng, cropBitmap, type PreparedPage } from "./input";
 import type { Bitmap } from "./staff";
 import { detectStaves, maskStaves } from "./staff";
-import { annotateBars } from "./to-sheet";
-import type { BBox, OcrLine, OcrWord, RecognitionPage, RecognitionResult, RecognizedChord, SheetMeta, Staff } from "./types";
+import { readStaffText } from "./staff-text";
+import { annotateBars, staffForChord } from "./to-sheet";
+import type { Annotation, BBox, HeaderGuess, OcrLine, OcrWord, RecognitionPage, RecognitionResult, RecognizedChord, SheetMeta, Staff } from "./types";
 
 export { recognitionToSheet, layoutPage, annotateBars, countSheetChords } from "./to-sheet";
 
@@ -30,6 +36,12 @@ export const OCR_ENGINE_ID = "tesseract.js@7/eng";
 export interface OcrEngine {
   /** "sparse" = whole page (sparse text); "line" = one text line (used to re-read chord lines). */
   recognize(png: Buffer, mode?: "sparse" | "line"): Promise<OcrWord[]>;
+  /**
+   * Read one isolated token ("word") or a short line restricted to `whitelist` characters (used for
+   * handwritten chord / cue / tempo tokens cut out around staves). Optional: engines without it
+   * skip the per-token pass.
+   */
+  recognizeRestricted?(png: Buffer, whitelist: string, mode?: "word" | "line" | "char"): Promise<OcrWord[]>;
   terminate(): Promise<void>;
 }
 
@@ -50,7 +62,10 @@ export function dedupeSymbols(w: { text: string; symbols?: { text: string; bbox:
 }
 
 export function ocrCacheDir(): string {
-  return process.env.OCR_CACHE_DIR || path.join(process.cwd(), "node_modules", ".cache", "tesseract");
+  if (process.env.OCR_CACHE_DIR) return process.env.OCR_CACHE_DIR;
+  // Serverless (Vercel): only /tmp is writable; the data is re-downloaded on each cold start.
+  if (process.env.VERCEL) return path.join(os.tmpdir(), "tesseract");
+  return path.join(process.cwd(), "node_modules", ".cache", "tesseract");
 }
 
 /** Start a tesseract.js worker (one per job; ~1 s to start once the language data is cached). */
@@ -68,27 +83,42 @@ export async function createOcrEngine(): Promise<OcrEngine> {
     preserve_interword_spaces: "1",
     user_defined_dpi: "300",
   });
-  let currentMode: "sparse" | "line" = "sparse";
-  return {
-    async recognize(png, mode = "sparse") {
-      if (mode !== currentMode) {
-        await worker.setParameters({ tessedit_pageseg_mode: mode === "line" ? PSM.SINGLE_LINE : PSM.SPARSE_TEXT });
-        currentMode = mode;
-      }
-      const { data } = await worker.recognize(png, {}, { blocks: true, text: false });
-      const words: OcrWord[] = [];
-      for (const block of data.blocks ?? []) {
-        for (const para of block.paragraphs) {
-          for (const line of para.lines) {
-            for (const w of line.words) {
-              const text = dedupeSymbols(w).trim();
-              if (!text) continue;
-              words.push({ text, bbox: { ...w.bbox }, confidence: Math.max(0, Math.min(1, w.confidence / 100)) });
-            }
+  let currentMode: "sparse" | "line" | "word" | "char" = "sparse";
+  let currentWhitelist = "";
+  const configure = async (mode: "sparse" | "line" | "word" | "char", whitelist: string) => {
+    if (mode === currentMode && whitelist === currentWhitelist) return;
+    const psm = { sparse: PSM.SPARSE_TEXT, line: PSM.SINGLE_LINE, word: PSM.SINGLE_WORD, char: PSM.SINGLE_CHAR }[mode];
+    await worker.setParameters({
+      tessedit_pageseg_mode: psm,
+      tessedit_char_whitelist: whitelist,
+    });
+    currentMode = mode;
+    currentWhitelist = whitelist;
+  };
+  const read = async (png: Buffer): Promise<OcrWord[]> => {
+    const { data } = await worker.recognize(png, {}, { blocks: true, text: false });
+    const words: OcrWord[] = [];
+    for (const block of data.blocks ?? []) {
+      for (const para of block.paragraphs) {
+        for (const line of para.lines) {
+          for (const w of line.words) {
+            const text = dedupeSymbols(w).trim();
+            if (!text) continue;
+            words.push({ text, bbox: { ...w.bbox }, confidence: Math.max(0, Math.min(1, w.confidence / 100)) });
           }
         }
       }
-      return words;
+    }
+    return words;
+  };
+  return {
+    async recognizeRestricted(png, whitelist, mode = "word") {
+      await configure(mode, whitelist);
+      return read(png);
+    },
+    async recognize(png, mode = "sparse") {
+      await configure(mode, "");
+      return read(png);
     },
     async terminate() {
       await worker.terminate();
@@ -304,8 +334,56 @@ async function refineChordLines(bm: Bitmap, words: OcrWord[], pageNumber: number
   return current;
 }
 
+/**
+ * Merge the token-by-token staff reading into the page-level result: for each stave keep whichever
+ * reading found more chords (ties go to the staff reading, whose boxes sit on the stave), keep page
+ * chords that belong to no stave, and stop treating chord-band / cue-band text as lyrics.
+ */
+export function mergeStaffReading(
+  base: { chords: RecognizedChord[]; lines: OcrLine[] },
+  staves: Staff[],
+  staffChords: RecognizedChord[],
+  annotations: Annotation[],
+): { chords: RecognizedChord[]; lines: OcrLine[] } {
+  const byStaff = (cs: RecognizedChord[]) => {
+    const m = new Map<number, RecognizedChord[]>();
+    const loose: RecognizedChord[] = [];
+    for (const c of cs) {
+      const si = c.staffIndex ?? staffForChord(c, staves);
+      if (si === undefined) loose.push(c);
+      else m.set(si, [...(m.get(si) ?? []), c]);
+    }
+    return { m, loose };
+  };
+  const page = byStaff(base.chords);
+  const band = byStaff(staffChords);
+  const chords: RecognizedChord[] = [...page.loose];
+  staves.forEach((_, si) => {
+    const p = page.m.get(si) ?? [];
+    const h = band.m.get(si) ?? [];
+    chords.push(...(h.length >= p.length ? h : p));
+  });
+  const inBand = (l: OcrLine) =>
+    staves.some((s) => {
+      const cy = (l.bbox.y0 + l.bbox.y1) / 2;
+      return cy >= s.top - s.spacing * 6 && cy <= s.bottom + s.spacing * 5;
+    });
+  const cueAt = (l: OcrLine) => annotations.some((a) => a.kind === "cue" && Math.min(a.bbox.y1, l.bbox.y1) - Math.max(a.bbox.y0, l.bbox.y0) > 0);
+  const lines = base.lines.map((l) => {
+    if (l.kind !== "lyrics" || !inBand(l)) return l;
+    const conf = l.words.length ? l.words.reduce((n, w) => n + w.confidence, 0) / l.words.length : 0;
+    const aboveSomeStaff = staves.some((s) => l.bbox.y1 <= s.top + s.spacing && l.bbox.y0 >= s.top - s.spacing * 6);
+    const wordy = l.words.some((w) => /\p{L}{2,}/u.test(w.text));
+    return aboveSomeStaff || cueAt(l) || conf < 0.6 || !wordy || l.words.some((w) => parseCue(w.text)) ? { ...l, kind: "text" as const } : l;
+  });
+  return { chords, lines };
+}
+
 /** Recognize one prepared page. */
-export async function recognizePage(page: PreparedPage, engine: OcrEngine | null): Promise<RecognitionPage & { meta: SheetMeta }> {
+export async function recognizePage(
+  page: PreparedPage,
+  engine: OcrEngine | null,
+): Promise<RecognitionPage & { meta: SheetMeta; staffStats?: { tokens: number; ocrCalls: number; chordTokens: number } }> {
   const staves: Staff[] = detectStaves(page.binary);
   let words: OcrWord[];
   let source: RecognitionPage["source"];
@@ -320,16 +398,122 @@ export async function recognizePage(page: PreparedPage, engine: OcrEngine | null
     source = "ocr";
   }
   const analysis = analyzeWords(words, page.pageNumber);
+  let chords = analysis.chords;
+  let lines = analysis.lines;
+  let annotations: Annotation[] | undefined;
+  let staffStats: { tokens: number; ocrCalls: number; chordTokens: number } | undefined;
+  if (source === "ocr" && engine?.recognizeRestricted && staves.length > 0) {
+    const st = await readStaffText(page.binary, staves, page.pageNumber, engine);
+    ({ chords, lines } = mergeStaffReading({ chords, lines }, staves, st.chords, st.annotations));
+    annotations = st.annotations;
+    staffStats = { tokens: st.stats.tokens, ocrCalls: st.stats.ocrCalls, chordTokens: st.stats.chordTokens };
+  }
   const result: RecognitionPage = {
     pageNumber: page.pageNumber,
     width: page.width,
     height: page.height,
     source,
     staves,
-    chords: analysis.chords,
-    lines: analysis.lines,
+    chords,
+    lines,
+    ...(annotations ? { annotations } : {}),
   };
-  return { ...annotateBars(result), meta: analysis.meta };
+  return { ...annotateBars(result), meta: analysis.meta, ...(staffStats ? { staffStats } : {}) };
+}
+
+const LABEL_RE = /[:：]$/;
+const CONTACT_RE = /^(tel|phone|ph|mobile|mob)\b/i;
+
+export interface LineHeaderGuess extends HeaderGuess {
+  lineIndex: number;
+  /** Box of the metronome mark ("♩ = 103") for a digits-only re-read. */
+  tempoBox?: BBox;
+  /** bpm from the page-level reading of the mark (used only when confidently read). */
+  tempoFromText?: number;
+}
+
+/**
+ * One-line header ("Arr.: … (♩ = 103) Title: … Singer: …" above the first stave, spanning the page).
+ * Values are taken only when read with ≥ 60 % confidence; contact numbers are dropped.
+ */
+export function detectLineHeader(page: { width: number; lines: OcrLine[]; staves: Staff[] }): LineHeaderGuess | null {
+  const first = page.staves[0];
+  if (!first) return null;
+  const cands = page.lines
+    .map((l, i) => ({ l, i }))
+    .filter(({ l }) => l.kind !== "chords" && l.kind !== "section" && l.bbox.y1 < first.top - first.spacing * 2)
+    .filter(({ l }) => l.bbox.x1 - l.bbox.x0 >= page.width * 0.5);
+  for (const { l, i } of cands.sort((a, b) => b.l.bbox.x1 - b.l.bbox.x0 - (a.l.bbox.x1 - a.l.bbox.x0))) {
+    const ws = l.words;
+    const labels = ws.map((w, k) => ({ w, k })).filter(({ w }) => LABEL_RE.test(w.text) && !CONTACT_RE.test(w.text));
+    const eq = ws.findIndex((w) => w.text.includes("="));
+    if (labels.length < 2 && eq < 0) continue;
+    const guess: LineHeaderGuess = { layout: "line", lineIndex: i };
+    const segment = (from: number, stop: (w: OcrWord) => boolean) => {
+      const out: OcrWord[] = [];
+      for (let k = from; k < ws.length; k++) {
+        const w = ws[k];
+        if (stop(w) || LABEL_RE.test(w.text) || CONTACT_RE.test(w.text) || /[=()]/.test(w.text) || /\d{3}/.test(w.text)) break;
+        out.push(w);
+      }
+      return out;
+    };
+    const accept = (seg: OcrWord[]) => {
+      if (!seg.length) return undefined;
+      const conf = seg.reduce((n, w) => n + w.confidence, 0) / seg.length;
+      const text = stripPhoneNumbers(seg.map((w) => w.text).join(" ")).trim();
+      return conf >= 0.6 && /\p{L}{2,}/u.test(text) ? text.slice(0, 200) : undefined;
+    };
+    if (labels.length && labels[0].w.bbox.x0 < page.width * 0.25) {
+      const v = accept(segment(labels[0].k + 1, () => false));
+      if (v) guess.arranger = v;
+    }
+    const last = labels[labels.length - 1];
+    if (last && last.w.bbox.x0 > page.width * 0.6) {
+      const v = accept(segment(last.k + 1, () => false));
+      if (v) guess.singer = v;
+    }
+    if (eq >= 0) {
+      const w = ws[eq];
+      const h = w.bbox.y1 - w.bbox.y0;
+      const close = ws.slice(eq).find((x) => x.text.includes(")"));
+      const x1 = Math.max(w.bbox.x1 + h * 0.5, Math.min(close ? close.bbox.x1 : w.bbox.x1 + h * 3, w.bbox.x0 + h * 5));
+      guess.tempoBox = { x0: w.bbox.x0 - h * 0.3, y0: l.bbox.y0 - h * 0.2, x1, y1: l.bbox.y1 + h * 0.2 };
+      const fromText = parseTempoMark(ws.slice(Math.max(0, eq - 1), eq + 2).map((x) => x.text).join(" "));
+      if (fromText && w.confidence >= 0.8) guess.tempoFromText = fromText;
+    }
+    return guess;
+  }
+  return null;
+}
+
+/** Drop a "Tel:" word and the digit groups after it (contact numbers are never stored). */
+export function redactContact(line: OcrLine): OcrLine {
+  const words: OcrWord[] = [];
+  let skipping = false;
+  for (const w of line.words) {
+    if (CONTACT_RE.test(w.text)) {
+      skipping = true;
+      continue;
+    }
+    if (skipping && /^[+(]?\d[\d().\-]*$/.test(w.text)) continue;
+    skipping = false;
+    if ((w.text.match(/\d/g)?.length ?? 0) >= 6 && !/[=]/.test(w.text)) continue;
+    words.push(w);
+  }
+  if (words.length === line.words.length) return line;
+  return { ...line, words, text: words.map((w) => w.text).join(" ") };
+}
+
+/** Re-read a metronome mark with digits only. */
+async function readTempo(binary: Bitmap, box: BBox, engine: OcrEngine): Promise<number | null> {
+  if (!engine.recognizeRestricted) return null;
+  const crop = cropBitmap(binary, box.x0, box.y0, box.x1, box.y1, 10);
+  const h = box.y1 - box.y0;
+  const scale = Math.min(4, Math.max(1, 60 / Math.max(1, h)));
+  const words = await engine.recognizeRestricted(bitmapToPng(crop, scale), "0123456789=()", "line");
+  const text = words.map((w) => w.text).join(" ");
+  return parseTempoMark(text) ?? parseTempoMark(`=${text.replace(/[^0-9]/g, " ").trim().split(/\s+/).pop() ?? ""}`);
 }
 
 /** Recognize a whole document (all pages), with progress 0–1. */
@@ -343,13 +527,25 @@ export async function recognizeDocument(
   const warnings: string[] = [];
   const out: RecognitionPage[] = [];
   let meta: SheetMeta = {};
+  let header: LineHeaderGuess | null = null;
   try {
     for (let i = 0; i < pages.length; i++) {
       if (opts.signal?.aborted) throw new Error("Recognition aborted");
-      const { meta: pageMeta, ...page } = await recognizePage(pages[i], engine);
+      const { meta: pageMeta, staffStats, ...page } = await recognizePage(pages[i], engine);
+      if (staffStats) logger.info("ocr.staff_text", { page: page.pageNumber, ...staffStats });
       meta = { ...pageMeta, ...meta };
       out.push(page);
       if (page.chords.length === 0) warnings.push(`No chord symbols were recognized on page ${page.pageNumber}.`);
+      if (i === 0) {
+        header = detectLineHeader(page);
+        if (header?.tempoBox && engine && page.source === "ocr") {
+          const bpm = (await readTempo(pages[0].binary, header.tempoBox, engine)) ?? header.tempoFromText ?? null;
+          if (bpm) {
+            meta = { ...meta, bpm };
+            header.tempoMark = true;
+          }
+        }
+      }
       await opts.onProgress?.((i + 1) / pages.length);
     }
   } finally {
@@ -357,10 +553,16 @@ export async function recognizeDocument(
   }
 
   const first = out[0];
-  const ta = first ? detectTitleArtist(first) : {};
+  if (first && header) {
+    // Keep the header line, but never keep a contact number read from it.
+    first.lines = first.lines.map((l, i) => (i === header!.lineIndex ? redactContact(l) : l));
+  }
+  // A one-line header (arranger · tempo · title · singer) is not a title: its handwritten title is
+  // left for the user to type; only confidently read names are kept.
+  const ta = first && !header ? detectTitleArtist(first) : {};
   if (first) {
     first.lines = first.lines.map((l, i) =>
-      i === ta.titleIdx ? { ...l, kind: "title" as const } : i === ta.artistIdx ? { ...l, kind: "artist" as const } : l,
+      i === ta.titleIdx ? { ...l, kind: "title" as const } : i === ta.artistIdx ? { ...l, kind: "artist" as const } : i === header?.lineIndex ? { ...l, kind: "text" as const } : l,
     );
     // Header text above the first chords (Key:, Capo, Tempo) is not lyrics.
     const firstChordY = Math.min(...first.chords.map((c) => c.bbox.y0), ...first.staves.map((s) => s.top));
@@ -368,5 +570,10 @@ export async function recognizeDocument(
   }
   const lowConf = out.reduce((n, p) => n + p.chords.filter((c) => c.confidence < 0.7).length, 0);
   if (lowConf > 0) warnings.push(`${lowConf} chord(s) were read with low confidence — please check them.`);
-  return { title: ta.title, artist: ta.artist, meta, pages: out, warnings };
+  if (header) warnings.push("One-line header found: check the arranger, title, singer and tempo — handwritten header text is only filled in when it was read reliably.");
+  const clean = (t?: string) => (t ? stripPhoneNumbers(t) || undefined : undefined);
+  const headerOut: HeaderGuess | undefined = header
+    ? { layout: "line", ...(header.arranger ? { arranger: header.arranger } : {}), ...(header.singer ? { singer: header.singer } : {}), ...(header.tempoMark ? { tempoMark: true } : {}) }
+    : undefined;
+  return { title: clean(ta.title), artist: clean(ta.artist), ...(headerOut ? { header: headerOut } : {}), meta, pages: out, warnings };
 }

@@ -33,7 +33,7 @@ import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
 
 from . import ENGINE_ID, ENGINE_VERSION
-from .melody import MelodyTimeout, extract_melody
+from .melody import MelodyTimeout, extract_melody, melody_quality
 
 log = logging.getLogger("engine.analysis")
 
@@ -683,6 +683,14 @@ def analyze_signal(y: np.ndarray, sr: int = SR, melody_budget_s: float | None = 
 
     budget = _env_float("ENGINE_MELODY_BUDGET_S", 60.0) if melody_budget_s is None else melody_budget_s
     melody = _melody(y_harm, float(tuning), tonic, mode, budget)
+    mel_quality = None
+    if melody is not None:
+        beat_s = 60.0 / bpm if bpm else None
+        mel_quality = melody_quality(melody, duration_s, beat_s)
+        if mel_quality["omitted"] and melody:
+            # Ran, but the line is clearly unreliable: report "no lead found" rather than a wrong melody.
+            log.info("melody omitted (%s): %s", mel_quality["reason"], mel_quality)
+            melody = []
 
     out = {
         "engine": ENGINE_ID,
@@ -698,4 +706,5 @@ def analyze_signal(y: np.ndarray, sr: int = SR, melody_budget_s: float | None = 
     }
     if melody is not None:
         out["melody"] = melody
+        out["raw"] = {"melodyQuality": mel_quality}
     return out

@@ -8,22 +8,13 @@ import { Label } from "@/components/ui/label";
 import { validateBarChords, type BarPatch, type ChordInputIssue } from "@/lib/sheet/edit";
 import { formatMelodyText, melodyFit, parseMelodyText } from "@/lib/sheet/melody";
 import { BAR_MARKS, type Bar, type BarMark, type SheetDocument } from "@/lib/sheet/model";
+import { MARK_LABELS } from "@/lib/sheet/symbols";
 
 interface Row {
   symbol: string;
   beat: string;
 }
 
-const MARK_LABELS: Record<BarMark, string> = {
-  segno: "Segno 𝄋",
-  coda: "Coda 𝄌",
-  toCoda: "To Coda",
-  dsAlCoda: "D.S. al Coda",
-  dcAlFine: "D.C. al Fine",
-  dsAlFine: "D.S. al Fine",
-  fine: "Fine",
-  fermata: "Fermata 𝄐",
-};
 
 const selectClass = "h-8 rounded-lg border border-input bg-transparent px-2 text-sm";
 
@@ -65,6 +56,10 @@ export function BarEditor({
   const [volta, setVolta] = useState((bar.volta ?? []).join(", "));
   const [rehearsal, setRehearsal] = useState(bar.rehearsal ?? "");
   const [text, setText] = useState(bar.text ?? "");
+  const [cue, setCue] = useState(bar.cue ?? "");
+  const [simile, setSimile] = useState(Boolean(bar.simile));
+  const [simile2, setSimile2] = useState(Boolean(bar.simile2));
+  const [doubleBarEnd, setDoubleBarEnd] = useState(Boolean(bar.doubleBarEnd));
   const [repeatStart, setRepeatStart] = useState(Boolean(bar.repeatStart));
   const [repeatEnd, setRepeatEnd] = useState(bar.repeatEnd ?? 0);
 
@@ -103,6 +98,10 @@ export function BarEditor({
       volta: voltaNums,
       rehearsal: rehearsal.trim() || null,
       text: text.trim() || null,
+      cue: cue.trim() || null,
+      simile,
+      simile2,
+      doubleBarEnd,
       repeatStart,
       repeatEnd: repeatEnd >= 2 ? repeatEnd : null,
     });
@@ -204,8 +203,8 @@ export function BarEditor({
         <p id="bar-melody-help" className="text-xs text-muted-foreground">
           Notes separated by spaces: <code>pitch/length</code>. Pitch C2–B6 with # or b (<code>Bb4</code>, <code>F#5</code>) or <code>r</code> for a rest.
           Length <code>1</code> whole, <code>2</code> half, <code>4</code> quarter, <code>8</code> eighth, <code>16</code> sixteenth. Add <code>.</code> for a dot,{" "}
-          <code>~</code> to tie to the next note, <code>!acc</code> <code>!stacc</code> <code>!ten</code> <code>!ferm</code> for articulations and{" "}
-          <code>:word</code> for a lyric syllable (use _ for spaces). Example: <code>A4/4.:ខ្ញុំ Bb4/8 D5/2~</code>
+          <code>~</code> to tie to the next note, <code>!acc</code> <code>!stacc</code> (staccato) <code>!ten</code> <code>!ferm</code> (fermata) for articulations and{" "}
+          <code>:word</code> for a lyric syllable (use _ for spaces). Example: <code>A4/4.:ខ្ញុំ Bb4/8 D5/2~</code>. Write the pitch you play: ♯ ♭ ♮ are printed against the key automatically (B4 in F major prints B♮).
         </p>
         {parsedMelody && !parsedMelody.ok && (
           <p className="text-xs text-destructive" role="alert">
@@ -258,11 +257,47 @@ export function BarEditor({
             </Label>
             <Input id="bar-text" value={text} placeholder="Ch, Solo, rit." maxLength={40} onChange={(e) => setText(e.target.value)} />
           </div>
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="bar-cue" className="text-xs">
+              Cue below staff
+            </Label>
+            <Input id="bar-cue" value={cue} placeholder="OR+VIO, BASS" maxLength={40} onChange={(e) => setCue(e.target.value)} />
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-4 text-xs">
           <label className="flex items-center gap-1.5">
             <input type="checkbox" className="accent-primary" checked={repeatStart} onChange={(e) => setRepeatStart(e.target.checked)} />
             Repeat starts here
+          </label>
+          <label className="flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              className="accent-primary"
+              checked={simile}
+              onChange={(e) => {
+                setSimile(e.target.checked);
+                if (e.target.checked) setSimile2(false);
+              }}
+              aria-describedby="bar-simile-help"
+            />
+            Repeat previous bar (%)
+          </label>
+          <label className="flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              className="accent-primary"
+              checked={simile2}
+              onChange={(e) => {
+                setSimile2(e.target.checked);
+                if (e.target.checked) setSimile(false);
+              }}
+              aria-describedby="bar-simile-help"
+            />
+            Repeat previous 2 bars (𝄎, this bar + next)
+          </label>
+          <label className="flex items-center gap-1.5">
+            <input type="checkbox" className="accent-primary" checked={doubleBarEnd} onChange={(e) => setDoubleBarEnd(e.target.checked)} />
+            Double barline at the end
           </label>
           <label className="flex items-center gap-1.5">
             Repeat ends here
@@ -277,6 +312,9 @@ export function BarEditor({
           </label>
         </div>
         <p className="text-xs text-muted-foreground">Consecutive bars with the same ending number share one bracket.</p>
+        <p id="bar-simile-help" className="text-xs text-muted-foreground">
+          “Repeat previous bar” prints the % sign in the staff instead of notes; chords above still print. A chord can also be written as % or held as “G •–”.
+        </p>
       </fieldset>
       <div className="flex flex-col gap-1">
         <Label htmlFor="bar-lyrics">Lyrics (optional)</Label>

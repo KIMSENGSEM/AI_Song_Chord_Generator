@@ -17,6 +17,7 @@ import PDFDocument from "pdfkit";
 import SVGtoPDF from "svg-to-pdfkit";
 import { Element as VFElement, SVGContext, type SVGFont, type SVGOutlineFont } from "vexflow/bravura";
 import { renderChartPage } from "./chart";
+import { renderSymbolGuidePage } from "./guide";
 import { BATTAMBANG_BOLD_BASE64, BATTAMBANG_REGULAR_BASE64 } from "./fonts/battambang";
 import { layoutSheet, pageSize, type Orientation, type RenderKind, type SheetLayout } from "./layout";
 import type { SheetDocument } from "./model";
@@ -26,6 +27,8 @@ import { KHMER_FONT, TEXT_FONT } from "./text-fonts";
 export interface RenderOptions {
   kind: RenderKind;
   orientation?: Orientation;
+  /** Append the symbol guide (legend) as a final page. */
+  symbolGuide?: boolean;
 }
 
 export interface RenderedPdf {
@@ -213,6 +216,12 @@ function sanitizeForFonts(doc: SheetDocument, e: NodeEnv): SheetDocument {
     composer: clean(doc.composer),
     credit: clean(doc.credit),
     tempoText: clean(doc.tempoText),
+    arranger: clean(doc.arranger),
+    arrangerLabel: clean(doc.arrangerLabel),
+    singer: clean(doc.singer),
+    singerLabel: clean(doc.singerLabel),
+    titleLabel: clean(doc.titleLabel),
+    headerNote: clean(doc.headerNote),
     sections: doc.sections.map((s) => ({
       ...s,
       label: clean(s.label) ?? "",
@@ -221,6 +230,7 @@ function sanitizeForFonts(doc: SheetDocument, e: NodeEnv): SheetDocument {
         lyrics: clean(b.lyrics),
         text: clean(b.text),
         rehearsal: clean(b.rehearsal),
+        cue: clean(b.cue),
         chords: b.chords.map((c) => ({ ...c, symbol: clean(c.symbol) ?? "" })),
         ...(b.melody ? { melody: b.melody.map((n) => (n.lyric ? { ...n, lyric: clean(n.lyric) } : n)) } : {}),
       })),
@@ -241,6 +251,7 @@ export function renderSheetSvgs(input: SheetDocument, opts: RenderOptions): { sv
     const svg = renderPageElement(e.document, doc, layout, i);
     return SVGContext.toSVG(svg, e.fonts);
   });
+  if (opts.symbolGuide) svgs.push(SVGContext.toSVG(renderSymbolGuidePage(e.document, layout), e.fonts));
   return { svgs, layout };
 }
 

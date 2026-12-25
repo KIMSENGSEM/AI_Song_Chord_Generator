@@ -14,7 +14,7 @@ import { getStorage, storageKeys } from "@/lib/storage";
 import { parseChordToken } from "./chords";
 import { validateImportFiles, type ImportFileKind } from "./sniff";
 import { annotateBars, recognitionToSheet } from "./to-sheet";
-import { bboxSchema, storedOcrResultSchema, type RecognitionPage, type StoredOcrResult } from "./types";
+import { annotationSchema, bboxSchema, storedOcrResultSchema, type RecognitionPage, type StoredOcrResult } from "./types";
 
 export class ImportRejectedError extends Error {
   constructor(
@@ -138,6 +138,20 @@ export const correctionSchema = z.object({
   artist: z.string().trim().max(200).optional(),
   /** Optimistic concurrency: the sheet version the client loaded. */
   version: z.number().int().positive().optional(),
+  /** Header fields confirmed on the review screen (one-line band-sheet header). */
+  header: z
+    .object({
+      layout: z.enum(["centered", "line"]).optional(),
+      arranger: z.string().trim().max(200).optional(),
+      arrangerLabel: z.string().trim().max(40).optional(),
+      singer: z.string().trim().max(200).optional(),
+      singerLabel: z.string().trim().max(40).optional(),
+      titleLabel: z.string().trim().max(40).optional(),
+      tempoMark: z.boolean().optional(),
+      /** null = no tempo. */
+      bpm: z.number().int().min(20).max(400).nullable().optional(),
+    })
+    .optional(),
   pages: z
     .array(
       z.object({
@@ -153,6 +167,8 @@ export const correctionSchema = z.object({
             }),
           )
           .max(1000),
+        /** Cue / simile / volta / repeat marks; absent = keep what was recognized. */
+        annotations: z.array(annotationSchema).max(500).optional(),
       }),
     )
     .min(1)
@@ -195,7 +211,10 @@ export async function applyCorrections(userId: string, sheetId: string, input: I
         };
         return [{ id: c.id, symbol: c.symbol, normalized, bbox, confidence: c.confidence ?? 1, ...(c.edited ? { edited: true } : {}) }];
       });
-      page = annotateBars({ ...page, chords });
+      const annotations = correction.annotations
+        ?.filter((a) => a.kind !== "cue" || a.text?.trim())
+        .map((a) => ({ ...a, ...(a.text !== undefined ? { text: a.text.trim().slice(0, 40) } : {}) }));
+      page = annotateBars({ ...page, chords, ...(annotations ? { annotations } : {}) });
     }
     pages.push({ imageId: img.id, stored: parsed.data, page });
   }
@@ -204,9 +223,10 @@ export async function applyCorrections(userId: string, sheetId: string, input: I
   }
 
   const meta = pages[0]?.stored.meta ?? {};
+  const header = pages[0]?.stored.header;
   const doc = recognitionToSheet(
-    { meta, pages: pages.map((p) => p.page) },
-    { title: input.title, artist: input.artist ?? "" },
+    { meta, header, pages: pages.map((p) => p.page) },
+    { title: input.title, artist: input.artist ?? "", ...(input.header ? { header: input.header } : {}) },
   );
   const updated = await db().$transaction(async (tx) => {
     for (const p of pages) {

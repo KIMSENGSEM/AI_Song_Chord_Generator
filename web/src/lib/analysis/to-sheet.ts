@@ -14,20 +14,27 @@
  * When two chords land on the same slot the longer one wins. Leading/trailing bars without chords are
  * trimmed; empty bars in between (no-chord regions) are kept so the form stays intact.
  *
- * Melody (optional): engine melody events are quantized onto the same bar grid (see
- * ./melody-quantize.ts) and stored per bar; bars before the first note carry no melody. Bars that
- * have melody notes but no chords (an intro lead line) are kept rather than trimmed.
+ * Melody (optional): engine melody events are quantized onto the same bar grid in readable mode
+ * (8th-note grid, octave errors folded, unreliable bars left out — see ./melody-quantize.ts) and
+ * stored per bar; bars before the first note carry no melody. If the melody fails the quality gate
+ * the sheet has none (chords only) and `opts.onMelody` receives the reason. Bars that have melody
+ * notes but no chords (an intro lead line) are kept rather than trimmed.
  *
  * Sections: bars are assigned to the analysis section containing the bar's start (± a quarter beat);
  * repeated kinds are numbered ("Verse 1", "Verse 2").
  */
 import type { AnalysisResult, DetectedChordResult, MelodyEventResult, SongSection } from "./engine";
-import { MAX_MELODY_UNITS_PER_BAR, quantizeMelody } from "./melody-quantize";
+import { MAX_MELODY_UNITS_PER_BAR, transcribeMelody, type MelodyQuality } from "./melody-quantize";
 import { sheetDocumentSchema, type Bar, type ChordPlacement, type MelodyNote, type Section, type SheetDocument } from "@/lib/sheet/model";
 
 export interface SheetMeta {
   title: string;
   artist?: string;
+}
+
+export interface SheetOptions {
+  /** Called with the melody quality verdict whenever the analysis carried melody events. */
+  onMelody?: (quality: MelodyQuality) => void;
 }
 
 const SECTION_TITLES: Record<SongSection, string> = {
@@ -110,7 +117,7 @@ function placement(c: DetectedChordResult, beat: number, durationMs: number): Sl
   return slot;
 }
 
-export function analysisToSheet(result: AnalysisResult, meta: SheetMeta): SheetDocument {
+export function analysisToSheet(result: AnalysisResult, meta: SheetMeta, opts: SheetOptions = {}): SheetDocument {
   const timeSignature = parseTimeSignature(result.timeSignature);
   const beatsPerBar = timeSignature.beats;
   const doc: SheetDocument = {
@@ -121,7 +128,7 @@ export function analysisToSheet(result: AnalysisResult, meta: SheetMeta): SheetD
     transpose: 0,
     bpm: result.bpm && result.bpm > 0 && result.bpm <= 400 ? Math.round(result.bpm * 10) / 10 : undefined,
     timeSignature,
-    layout: { orientation: "PORTRAIT", barsPerSystem: 4, accidentals: "auto", fontScale: 1, style: "leadsheet", paper: "white", showMelody: true },
+    layout: { orientation: "PORTRAIT", barsPerSystem: 4, accidentals: "auto", fontScale: 1, style: "leadsheet", paper: "white", header: "centered", emptyBars: "auto", tempoMark: false, showMelody: true },
     sections: [],
   };
 
@@ -155,7 +162,11 @@ export function analysisToSheet(result: AnalysisResult, meta: SheetMeta): SheetD
 
     const unitsPerBar = (beatsPerBar * 16) / timeSignature.beatUnit;
     if (melody.length && Number.isInteger(unitsPerBar) && unitsPerBar <= MAX_MELODY_UNITS_PER_BAR) {
-      barMelody = quantizeMelody(melody, { barStarts: starts, barLen, unitsPerBar }, doc.key);
+      const compound = timeSignature.beatUnit === 8 && beatsPerBar % 3 === 0; // 6/8, 9/8, 12/8: dotted-quarter beats
+      const beatUnits = compound ? 6 : 16 / timeSignature.beatUnit;
+      const t = transcribeMelody(melody, { barStarts: starts, barLen, unitsPerBar, beatUnits }, doc.key);
+      barMelody = t.bars;
+      opts.onMelody?.(t.quality);
     }
 
     for (const c of chords) {

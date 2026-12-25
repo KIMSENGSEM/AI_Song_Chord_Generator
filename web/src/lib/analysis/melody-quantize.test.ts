@@ -3,6 +3,8 @@ import { melodyNoteSchema, type MelodyNote } from "@/lib/sheet/model";
 import type { MelodyEventResult } from "./engine";
 import {
   chooseOctaveShift,
+  placeOctaves,
+  transcribeMelody,
   keyAccidentals,
   melodyUnits,
   quantizeMelody,
@@ -113,10 +115,15 @@ describe("quantizeMelody", () => {
     expect(fmt(bars.get(1)!)).toBe("C5/4 D5/2.");
   });
 
-  it("fills gaps with rests and absorbs a one-16th gap into the previous note", () => {
+  it("detailed mode: absorbs a one-16th gap into the previous note, an 8th gap stays a rest", () => {
     // Note ends one 16th early (typical of transcription) → legato; a real 8th gap stays a rest.
-    const bars = quantizeMelody([ev(0, 3, 67), ev(4, 2, 69), ev(8, 4, 71)], grid44(), { tonic: "C", mode: "major" });
+    const bars = quantizeMelody([ev(0, 3, 67), ev(4, 2, 69), ev(8, 4, 71)], grid44(), { tonic: "C", mode: "major" }, { resolution: 16 });
     expect(fmt(bars.get(0)!)).toBe("G4/4 A4/8 r/8 B4/4 r/4");
+  });
+
+  it("readable mode: an 8th gap between sung notes is absorbed (no 8th rests inside a phrase)", () => {
+    const bars = quantizeMelody([ev(0, 3, 67), ev(4, 2, 69), ev(8, 4, 71)], grid44(), { tonic: "C", mode: "major" });
+    expect(fmt(bars.get(0)!)).toBe("G4/4 A4/4 B4/4 r/4");
   });
 
   it("gives no melody to bars before the first note and after the last note's bar", () => {
@@ -195,7 +202,11 @@ describe("quantizeMelody", () => {
         events.push({ startMs: cur, endMs: cur + dur, midi: 40 + Math.floor(random() * 50) });
         cur += dur * (random() < 0.2 ? 0.7 : 1) + (random() < 0.3 ? random() * 400 : 0);
       }
-      const bars = quantizeMelody(events, { barStarts, barLen, unitsPerBar: U }, random() < 0.5 ? { tonic: "F", mode: "major" } : undefined);
+      const resolution = random() < 0.5 ? 8 : 16;
+      const bars = quantizeMelody(events, { barStarts, barLen, unitsPerBar: U }, random() < 0.5 ? { tonic: "F", mode: "major" } : undefined, {
+        resolution,
+        gate: false,
+      });
       expect(bars.size).toBeGreaterThan(0);
       const keys = [...bars.keys()];
       for (let i = 1; i < keys.length; i++) expect(keys[i]).toBe(keys[i - 1] + 1); // contiguous
@@ -203,7 +214,10 @@ describe("quantizeMelody", () => {
       for (const notes of bars.values()) {
         expect(melodyUnits(notes)).toBe(U);
         expect(notes.length).toBeLessThanOrEqual(64);
-        for (const n of notes) expect(() => melodyNoteSchema.parse(n)).not.toThrow();
+        for (const n of notes) {
+          expect(() => melodyNoteSchema.parse(n)).not.toThrow();
+          if (resolution === 8) expect(n.duration).not.toBe("16");
+        }
         flat.push(...notes);
       }
       flat.forEach((n, i) => {
@@ -213,6 +227,88 @@ describe("quantizeMelody", () => {
         }
       });
       expect(flat[flat.length - 1].tie).toBeFalsy();
+    }
+  });
+});
+
+describe("readable transcription of a real-world-like melody", () => {
+  const mk = (startMs: number, endMs: number, midi: number, confidence = 0.7): MelodyEventResult => ({ startMs, endMs, midi, confidence });
+
+  it("places octaves: a riff an octave below the vocal and single octave errors are folded onto the staff", () => {
+    // Riff around E3–A3 (sounding), then a vocal phrase around A4 with two octave errors (E3, C#6).
+    const riff = [52, 54, 56, 57, 56, 54, 52, 54].map((m, i) => mk(i * 500, i * 500 + 400, m));
+    const vocal = [69, 71, 73, 57, 71, 69, 85, 69].map((m, i) => mk(6000 + i * 500, 6000 + i * 500 + 400, m));
+    const placed = placeOctaves([...riff, ...vocal]);
+    expect(placed.slice(0, 8)).toEqual([64, 66, 68, 69, 68, 66, 64, 66]);
+    expect(placed.slice(8)).toEqual([69, 71, 73, 69, 71, 69, 73, 69]);
+  });
+
+  it("writes fragmented, jittery input as plain 8ths/quarters without 16ths or 8th rests", () => {
+    // 120 BPM. Quarter notes sung as two fragments each, ending early, with ±40 ms jitter and blips.
+    const events: MelodyEventResult[] = [];
+    const pitches = [69, 71, 73, 71, 69, 66, 64, 66];
+    pitches.forEach((m, i) => {
+      const t = i * 500 + (i % 2 ? 35 : -30);
+      events.push(mk(Math.max(0, t), t + 180, m), mk(t + 210, t + 380, m));
+      if (i % 3 === 0) events.push(mk(t + 400, t + 450, m + 5, 0.5)); // 50 ms blip
+    });
+    const t = transcribeMelody(events, grid44(4), { tonic: "A", mode: "major" });
+    expect(t.quality.ok).toBe(true);
+    expect(fmt(t.bars.get(0)!)).toBe("A4/4 B4/4 C#5/4 B4/4");
+    expect(fmt(t.bars.get(1)!)).toBe("A4/4 F#4/4 E4/4 F#4/4");
+  });
+
+  it("holds a note that ends on an off-beat 8th to the beat, and starts rests on beats", () => {
+    const bars = quantizeMelody([ev(0, 2, 72), ev(12, 4, 74)], grid44(), undefined);
+    expect(fmt(bars.get(0)!)).toBe("C5/4 r/4 r/4 D5/4");
+    const bars2 = quantizeMelody([ev(2, 2, 72)], grid44(), undefined, { gate: false }); // a lone short note would be gated
+    expect(fmt(bars2.get(0)!)).toBe("r/8 C5/8 r/4 r/2");
+  });
+
+  it("leaves out a dense, low-confidence bar but keeps its neighbours", () => {
+    const events: MelodyEventResult[] = [mk(0, 1900, 69, 0.9)];
+    for (let i = 0; i < 8; i++) events.push(mk(2000 + i * 250, 2000 + i * 250 + 200, i % 2 ? 64 : 71, 0.5)); // 8 jittery 8ths
+    events.push(mk(4000, 5900, 71, 0.9));
+    const t = transcribeMelody(events, grid44(4), undefined);
+    expect(t.quality.gatedBars).toBe(1);
+    expect(t.bars.has(1)).toBe(false);
+    expect(fmt(t.bars.get(0)!)).toBe("A4/1");
+    expect(fmt(t.bars.get(2)!)).toBe("B4/1");
+  });
+
+  it("omits the whole melody when it is unreliable, with a reason", () => {
+    const events = Array.from({ length: 24 }, (_, i) => mk(i * 500, i * 500 + 400, 60 + ((i * 7) % 12), 0.32));
+    const t = transcribeMelody(events, grid44(8), undefined);
+    expect(t.quality.ok).toBe(false);
+    expect(t.quality.reason).toMatch(/confidence/);
+    expect(t.bars.size).toBe(0);
+    // Without gates the bars are still produced (for inspection), the verdict stays.
+    expect(transcribeMelody(events, grid44(8), undefined, { gate: false }).bars.size).toBeGreaterThan(0);
+  });
+
+  it("property (gated): bars still sum to the bar length and ties stay valid", () => {
+    const random = rng(777);
+    for (let trial = 0; trial < 200; trial++) {
+      const barStarts = Array.from({ length: 8 }, (_, i) => i * 2000);
+      const events: MelodyEventResult[] = [];
+      let cur = random() * 500;
+      while (cur < 16000) {
+        const dur = 60 + random() * 700;
+        events.push(mk(cur, cur + dur, 55 + Math.floor(random() * 25), 0.3 + random() * 0.7));
+        cur += dur + (random() < 0.4 ? random() * 600 : 0);
+      }
+      const bars = quantizeMelody(events, { barStarts, barLen: 2000, unitsPerBar: 16 }, undefined);
+      const keys = [...bars.keys()];
+      for (let i = 0; i < keys.length; i++) {
+        const notes = bars.get(keys[i])!;
+        expect(melodyUnits(notes)).toBe(16);
+        notes.forEach((n, j) => {
+          expect(n.duration).not.toBe("16");
+          if (!n.tie) return;
+          const next = j + 1 < notes.length ? notes[j + 1] : bars.get(keys[i] + 1)?.[0];
+          expect(next?.pitch).toBe(n.pitch);
+        });
+      }
     }
   });
 });

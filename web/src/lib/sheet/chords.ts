@@ -250,6 +250,16 @@ function resolvePreference(accidentals: AccidentalPreference, key: SheetKey | un
 }
 
 /**
+ * A held-chord suffix as handwritten sheets write it: "G •–", "G .-", "D7 •—". Returns the chord and the
+ * suffix ("•–"), or null when the symbol has no such suffix (or the part before it is not a chord).
+ */
+export function splitHoldSuffix(symbol: string): { chord: string; suffix: string } | null {
+  const m = /^(\S+?)\s*([•·.]\s*[-–—]+)$/.exec(symbol.trim());
+  if (!m || !parseChord(m[1])) return null;
+  return { chord: m[1], suffix: m[2].replace(/\s+/g, "") };
+}
+
+/**
  * Transpose a chord symbol by `semitones`, spelling the result with `accidentals`
  * ("auto" follows `key` — the key the result is written in — then the original's style).
  * Unparseable symbols ("N.C.") are returned unchanged.
@@ -260,6 +270,8 @@ export function transposeChord(
   accidentals: AccidentalPreference = "auto",
   key?: SheetKey,
 ): string {
+  const hold = splitHoldSuffix(symbol);
+  if (hold) return `${transposeChord(hold.chord, semitones, accidentals, key)} ${hold.suffix}`;
   const c = parseChord(symbol);
   if (!c) return symbol;
   const pref = resolvePreference(accidentals, key, c.root);

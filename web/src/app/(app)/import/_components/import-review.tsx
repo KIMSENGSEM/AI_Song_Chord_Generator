@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { apiFetch, ApiClientError } from "@/lib/client-api";
 import { parseChordToken } from "@/lib/ocr/chords";
 import { recognitionToSheet } from "@/lib/ocr/to-sheet";
-import { LOW_CONFIDENCE, type BBox, type RecognitionPage, type RecognizedChord } from "@/lib/ocr/types";
+import { LOW_CONFIDENCE, type Annotation, type AnnotationKind, type BBox, type RecognitionPage, type RecognizedChord } from "@/lib/ocr/types";
 import type { ImportViewDto } from "./types";
 
 interface EditableChord {
@@ -29,7 +29,22 @@ interface PageState {
   height: number;
   base: RecognitionPage;
   chords: EditableChord[];
+  annotations: Annotation[];
 }
+
+/** What a click on the page adds. */
+type AddMode = "chord" | "cue" | "simile";
+
+const MARK_LABEL: Record<AnnotationKind, string> = {
+  cue: "Cue",
+  simile: "% (repeat bar)",
+  volta: "Ending",
+  repeatStart: "Repeat start",
+  repeatEnd: "Repeat end",
+};
+/** Labels printed in the one-line header of Cambodian band sheets. */
+const KHMER_LABELS = { arrangerLabel: "សម្រួលតន្ត្រី", titleLabel: "បទ", singerLabel: "ច្រៀង" };
+const selectClass = "h-8 rounded-lg border border-input bg-transparent px-2 text-sm";
 
 const normalize = (symbol: string) => (symbol.trim() === "%" ? "%" : parseChordToken(symbol.trim())?.normalized ?? null);
 const pct = (v: number, of: number) => `${(v / of) * 100}%`;
@@ -41,8 +56,23 @@ function toRecognized(c: EditableChord): RecognizedChord | null {
 
 export function ImportReview({ view }: { view: ImportViewDto }) {
   const first = view.pages[0]?.ocr;
+  const content = view.sheet.content;
   const [title, setTitle] = useState(view.sheet.title || first?.title || "");
   const [artist, setArtist] = useState(view.sheet.artist ?? first?.artist ?? "");
+  // Header fields: what was saved last (content) first, else what the recognizer read.
+  const [headerLayout, setHeaderLayout] = useState<"centered" | "line">(content?.layout?.header ?? first?.header?.layout ?? "centered");
+  const [arranger, setArranger] = useState(content?.arranger ?? first?.header?.arranger ?? "");
+  const [singer, setSinger] = useState(content?.singer ?? first?.header?.singer ?? "");
+  const [labels, setLabels] = useState({
+    arrangerLabel: content?.arrangerLabel ?? "",
+    titleLabel: content?.titleLabel ?? "",
+    singerLabel: content?.singerLabel ?? "",
+  });
+  const [bpmText, setBpmText] = useState(String(content?.bpm ?? first?.meta?.bpm ?? ""));
+  const [tempoMark, setTempoMark] = useState(content?.layout?.tempoMark ?? first?.header?.tempoMark ?? false);
+  const [addMode, setAddMode] = useState<AddMode>("chord");
+  const [selectedMark, setSelectedMark] = useState<string | null>(null);
+  const [markDraft, setMarkDraft] = useState("");
   const [pages, setPages] = useState<PageState[]>(() =>
     view.pages.map((p) => ({
       pageNumber: p.pageNumber,
@@ -50,7 +80,9 @@ export function ImportReview({ view }: { view: ImportViewDto }) {
       width: p.ocr!.page.width,
       height: p.ocr!.page.height,
       base: p.ocr!.page,
-      chords: p.ocr!.page.chords.map((c) => ({ id: c.id, symbol: c.normalized === "%" ? "%" : c.symbol, bbox: c.bbox, confidence: c.confidence, edited: c.edited })),
+      // Show the repaired reading ("6" read for a handwritten G shows as G); the raw text stays in the OCR result.
+      chords: p.ocr!.page.chords.map((c) => ({ id: c.id, symbol: c.normalized, bbox: c.bbox, confidence: c.confidence, edited: c.edited })),
+      annotations: p.ocr!.page.annotations ?? [],
     })),
   );
   const [pageIdx, setPageIdx] = useState(0);
@@ -70,19 +102,62 @@ export function ImportReview({ view }: { view: ImportViewDto }) {
   const invalidCount = pages.reduce((n, p) => n + p.chords.filter((c) => !normalize(c.symbol)).length, 0);
   const lowCount = pages.reduce((n, p) => n + p.chords.filter((c) => !c.edited && c.confidence < LOW_CONFIDENCE).length, 0);
 
+  const bpm = /^\d{2,3}$/.test(bpmText.trim()) ? Number(bpmText.trim()) : null;
+  const bpmInvalid = bpmText.trim() !== "" && (bpm === null || bpm < 20 || bpm > 400);
+  const headerFields = useMemo(
+    () => ({
+      layout: headerLayout,
+      arranger: arranger.trim(),
+      singer: singer.trim(),
+      arrangerLabel: labels.arrangerLabel.trim(),
+      titleLabel: labels.titleLabel.trim(),
+      singerLabel: labels.singerLabel.trim(),
+      tempoMark: tempoMark && bpm !== null,
+      bpm: bpmInvalid ? undefined : bpm,
+    }),
+    [headerLayout, arranger, singer, labels, tempoMark, bpm, bpmInvalid],
+  );
+
   const preview = useMemo(() => {
     try {
       return recognitionToSheet(
-        { meta, pages: pages.map((p) => ({ ...p.base, chords: p.chords.map(toRecognized).filter((c): c is RecognizedChord => c !== null) })) },
-        { title: title || "Untitled", artist },
+        {
+          meta,
+          pages: pages.map((p) => ({ ...p.base, chords: p.chords.map(toRecognized).filter((c): c is RecognizedChord => c !== null), annotations: p.annotations })),
+        },
+        { title: title || "Untitled", artist, header: headerFields },
       );
     } catch {
       return null;
     }
-  }, [pages, title, artist, meta]);
+  }, [pages, title, artist, meta, headerFields]);
 
   const updatePage = (fn: (p: PageState) => PageState) => setPages((all) => all.map((p, i) => (i === pageIdx ? fn(p) : p)));
+  const selectedAnn = page?.annotations.find((a) => a.id === selectedMark) ?? null;
+  const selectMark = (a: Annotation | null) => {
+    setSelected(null);
+    setIsNew(false);
+    setSelectedMark(a?.id ?? null);
+    setMarkDraft(a?.text ?? "");
+    setSaved(null);
+  };
+  const removeMark = () => {
+    if (!selectedAnn) return;
+    updatePage((p) => ({ ...p, annotations: p.annotations.filter((a) => a.id !== selectedAnn.id) }));
+    selectMark(null);
+  };
+  const commitMark = () => {
+    if (!selectedAnn) return;
+    const text = markDraft.trim().slice(0, 40);
+    if (selectedAnn.kind === "cue" && !text) return removeMark();
+    updatePage((p) => ({
+      ...p,
+      annotations: p.annotations.map((a) => (a.id === selectedAnn.id ? { ...a, ...(a.kind === "cue" || a.kind === "volta" ? { text } : {}), edited: true, confidence: 1 } : a)),
+    }));
+    selectMark(null);
+  };
   const select = (c: EditableChord | null, fresh = false) => {
+    setSelectedMark(null);
     setSelected(c?.id ?? null);
     setDraft(c?.symbol ?? "");
     setIsNew(fresh);
@@ -115,6 +190,20 @@ export function ImportReview({ view }: { view: ImportViewDto }) {
     const hs = page.chords.map((c) => c.bbox.y1 - c.bbox.y0).sort((a, b) => a - b);
     const h = hs.length ? hs[hs.length >> 1] : Math.round(page.height * 0.02);
     const w = Math.round(h * 1.4);
+    if (addMode !== "chord") {
+      // Cues go just below the stave, "%" inside it: the converter assigns them to the bar under the click.
+      const mark: Annotation = {
+        id: `u${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
+        kind: addMode,
+        ...(addMode === "cue" ? { text: "" } : {}),
+        bbox: { x0: Math.max(0, x - w / 2), y0: Math.max(0, y - h / 2), x1: Math.min(page.width, x + w / 2), y1: Math.min(page.height, y + h / 2) },
+        confidence: 1,
+        edited: true,
+      };
+      updatePage((p) => ({ ...p, annotations: [...p.annotations, mark] }));
+      selectMark(mark);
+      return;
+    }
     const chord: EditableChord = {
       id: `u${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
       symbol: "",
@@ -140,9 +229,11 @@ export function ImportReview({ view }: { view: ImportViewDto }) {
           title: title.trim() || "Imported sheet",
           artist: artist.trim() || undefined,
           version,
+          header: { ...headerFields, bpm: bpm ?? null },
           pages: pages.map((p) => ({
             pageNumber: p.pageNumber,
             chords: p.chords.filter((c) => c.symbol.trim()).map((c) => ({ id: c.id, symbol: c.symbol.trim(), bbox: c.bbox, confidence: c.confidence, ...(c.edited ? { edited: true } : {}) })),
+            annotations: p.annotations.filter((a) => a.kind !== "cue" || a.text?.trim()),
           })),
         },
       });
@@ -172,7 +263,14 @@ export function ImportReview({ view }: { view: ImportViewDto }) {
           </div>
         )}
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
-          <MousePointerClick className="size-4" aria-hidden /> Click a box to fix or delete a chord. Click anywhere else on the page to add one.
+          <MousePointerClick className="size-4" aria-hidden /> Click a box to fix or delete it. Click anywhere else on the page to add:
+          <span className="inline-flex gap-1" role="radiogroup" aria-label="What a click adds">
+            {(["chord", "cue", "simile"] as const).map((m) => (
+              <Button key={m} type="button" size="sm" role="radio" aria-checked={addMode === m} variant={addMode === m ? "default" : "outline"} onClick={() => setAddMode(m)}>
+                {m === "chord" ? "Chord" : m === "cue" ? "Cue (under staff)" : "% repeat bar"}
+              </Button>
+            ))}
+          </span>
         </p>
         {/* The overlay uses the working image's pixel space, so boxes line up at any display size. */}
         <div className="relative w-full cursor-crosshair overflow-hidden rounded-lg border bg-white" onClick={addAt}>
@@ -187,6 +285,23 @@ export function ImportReview({ view }: { view: ImportViewDto }) {
                 style={{ left: pct(s.left, page.width), top: pct(s.top, page.height), width: pct(s.right - s.left, page.width), height: pct(s.bottom - s.top, page.height) }}
               />
             ))}
+          {page.annotations.map((a) => {
+            const isSel = a.id === selectedMark;
+            const label = a.kind === "cue" ? a.text || "cue?" : a.kind === "simile" ? "%" : a.kind === "volta" ? `${a.text || ""} ending`.trim() : MARK_LABEL[a.kind];
+            return (
+              <button
+                key={a.id}
+                type="button"
+                onClick={(e) => (e.stopPropagation(), selectMark(a))}
+                aria-label={`${MARK_LABEL[a.kind]}${a.text ? ` ${a.text}` : ""}`}
+                aria-pressed={isSel}
+                className={`absolute rounded-sm border-2 border-dashed border-violet-600 bg-violet-500/10 outline-none focus-visible:ring-3 focus-visible:ring-ring/60 ${isSel ? "ring-3 ring-ring/70" : ""}`}
+                style={{ left: pct(a.bbox.x0 - 3, page.width), top: pct(a.bbox.y0 - 3, page.height), width: pct(a.bbox.x1 - a.bbox.x0 + 6, page.width), height: pct(a.bbox.y1 - a.bbox.y0 + 6, page.height) }}
+              >
+                <span className="absolute -bottom-5 left-0 rounded bg-violet-700 px-1 text-[10px] leading-4 font-semibold whitespace-nowrap text-white">{label}</span>
+              </button>
+            );
+          })}
           {page.chords.map((c) => {
             const valid = Boolean(normalize(c.symbol));
             const low = !c.edited && c.confidence < LOW_CONFIDENCE;
@@ -211,6 +326,7 @@ export function ImportReview({ view }: { view: ImportViewDto }) {
           })}
         </div>
         <div className="flex flex-wrap gap-3 text-xs text-muted-foreground" aria-label="Legend">
+          <span className="flex items-center gap-1"><span className="size-3 rounded-sm border-2 border-dashed border-violet-600 bg-violet-500/15" /> Cue / % / ending</span>
           <span className="flex items-center gap-1"><span className="size-3 rounded-sm border-2 border-primary bg-primary/10" /> Recognized</span>
           <span className="flex items-center gap-1"><span className="size-3 rounded-sm border-2 border-amber-500 bg-amber-400/25" /> Low confidence — please check</span>
           <span className="flex items-center gap-1"><span className="size-3 rounded-sm border-2 border-emerald-600 bg-emerald-500/15" /> Edited by you</span>
@@ -233,13 +349,67 @@ export function ImportReview({ view }: { view: ImportViewDto }) {
               <Label htmlFor="rv-artist">Artist</Label>
               <Input id="rv-artist" value={artist} maxLength={200} placeholder="Unknown" onChange={(e) => (setArtist(e.target.value), setSaved(null))} />
             </div>
-            {preview?.key && <p className="text-xs text-muted-foreground">Key {preview.key.tonic} {preview.key.mode}{preview.bpm ? ` · ${preview.bpm} BPM` : ""}</p>}
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="rv-header">Header style</Label>
+              <select id="rv-header" className={selectClass} value={headerLayout} onChange={(e) => (setHeaderLayout(e.target.value as "centered" | "line"), setSaved(null))}>
+                <option value="centered">Centred title</option>
+                <option value="line">One line: arranger · tempo · title · singer</option>
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="rv-arranger">Arranger</Label>
+                <Input id="rv-arranger" value={arranger} maxLength={200} placeholder="—" onChange={(e) => (setArranger(e.target.value), setSaved(null))} />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="rv-singer">Singer</Label>
+                <Input id="rv-singer" value={singer} maxLength={200} placeholder="—" onChange={(e) => (setSinger(e.target.value), setSaved(null))} />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 items-end gap-2">
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="rv-bpm">Tempo (BPM)</Label>
+                <Input id="rv-bpm" inputMode="numeric" value={bpmText} maxLength={3} placeholder="—" aria-invalid={bpmInvalid} onChange={(e) => (setBpmText(e.target.value.replace(/[^0-9]/g, "")), setSaved(null))} />
+              </div>
+              <label className="flex h-8 items-center gap-2 text-sm">
+                <input type="checkbox" checked={tempoMark && bpm !== null} disabled={bpm === null} onChange={(e) => (setTempoMark(e.target.checked), setSaved(null))} />
+                Print as ♩ = {bpm ?? "…"}
+              </label>
+            </div>
+            {bpmInvalid && <p className="text-xs text-destructive">Tempo must be a number from 20 to 400.</p>}
+            {headerLayout === "line" && (
+              <div className="flex flex-col gap-2 rounded-md border p-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium">Header labels</span>
+                  <Button type="button" size="sm" variant="outline" onClick={() => (setLabels(KHMER_LABELS), setSaved(null))}>
+                    Use Khmer labels
+                  </Button>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ["arrangerLabel", "Arranger", "Arr."],
+                      ["titleLabel", "Title", "Title"],
+                      ["singerLabel", "Singer", "Singer"],
+                    ] as const
+                  ).map(([k, name, ph]) => (
+                    <div key={k} className="flex flex-col gap-1">
+                      <Label htmlFor={`rv-${k}`} className="text-xs">
+                        {name} label
+                      </Label>
+                      <Input id={`rv-${k}`} value={labels[k]} maxLength={40} placeholder={ph} onChange={(e) => (setLabels((l) => ({ ...l, [k]: e.target.value })), setSaved(null))} />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {preview?.key && <p className="text-xs text-muted-foreground">Key {preview.key.tonic} {preview.key.mode}</p>}
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader>
-            <CardTitle>{selectedChord ? (isNew ? "Add chord" : "Edit chord") : "Chords"}</CardTitle>
+            <CardTitle>{selectedAnn ? MARK_LABEL[selectedAnn.kind] : selectedChord ? (isNew ? "Add chord" : "Edit chord") : "Chords"}</CardTitle>
             <CardDescription>
               {selectedChord
                 ? `Was read as “${selectedChord.symbol || "—"}”${!selectedChord.edited ? ` (${Math.round(selectedChord.confidence * 100)}% sure)` : ""}.`
@@ -247,7 +417,37 @@ export function ImportReview({ view }: { view: ImportViewDto }) {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
-            {selectedChord ? (
+            {selectedAnn ? (
+              <form
+                className="flex flex-col gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  commitMark();
+                }}
+                onKeyDown={(e) => e.key === "Escape" && (e.preventDefault(), selectMark(null))}
+              >
+                {(selectedAnn.kind === "cue" || selectedAnn.kind === "volta") && (
+                  <>
+                    <Label htmlFor="rv-mark">{selectedAnn.kind === "cue" ? "Cue text (e.g. OR+VIO, BASS)" : "Ending number"}</Label>
+                    <Input id="rv-mark" autoFocus value={markDraft} maxLength={selectedAnn.kind === "cue" ? 40 : 1} onChange={(e) => setMarkDraft(e.target.value)} />
+                  </>
+                )}
+                {selectedAnn.kind === "simile" && <p className="text-sm text-muted-foreground">The bar under this box repeats the previous bar (%).</p>}
+                <div className="flex gap-2">
+                  {(selectedAnn.kind === "cue" || selectedAnn.kind === "volta") && (
+                    <Button type="submit" size="sm">
+                      <Check /> Apply
+                    </Button>
+                  )}
+                  <Button type="button" size="sm" variant="destructive" onClick={removeMark}>
+                    <Trash2 /> Delete
+                  </Button>
+                  <Button type="button" size="sm" variant="ghost" onClick={() => selectMark(null)}>
+                    Close
+                  </Button>
+                </div>
+              </form>
+            ) : selectedChord ? (
               <form
                 className="flex flex-col gap-2"
                 onSubmit={(e) => {
@@ -323,7 +523,17 @@ export function ImportReview({ view }: { view: ImportViewDto }) {
               preview.sections.map((s) => (
                 <div key={s.id}>
                   <p className="font-sans text-xs font-semibold text-muted-foreground uppercase">{s.label}</p>
-                  <p className="break-words">| {s.bars.map((b) => b.chords.map((c) => c.symbol).join(" ") || "–").join(" | ")} |</p>
+                  <p className="break-words">
+                    |{" "}
+                    {s.bars
+                      .map((b) =>
+                        [b.volta ? `[${b.volta.join(",")}.` : "", b.chords.map((c) => c.symbol).join(" ") || (b.simile ? "%" : "–"), b.simile && b.chords.length ? "(%)" : "", b.cue ? `‹${b.cue}›` : ""]
+                          .filter(Boolean)
+                          .join(" "),
+                      )
+                      .join(" | ")}{" "}
+                    |
+                  </p>
                 </div>
               ))
             ) : (
@@ -347,7 +557,7 @@ export function ImportReview({ view }: { view: ImportViewDto }) {
             </CardContent>
           </Card>
         ) : (
-          <Button size="lg" className="h-10" onClick={convert} disabled={saving || invalidCount > 0 || Boolean(selectedChord && isNew)}>
+          <Button size="lg" className="h-10" onClick={convert} disabled={saving || invalidCount > 0 || bpmInvalid || Boolean(selectedChord && isNew)}>
             {saving ? <Loader2 className="animate-spin" /> : <Wand2 />} Convert to editable sheet
           </Button>
         )}

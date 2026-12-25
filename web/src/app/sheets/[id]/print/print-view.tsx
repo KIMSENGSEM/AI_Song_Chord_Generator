@@ -5,14 +5,14 @@ import { renderSheetPagesInBrowser } from "@/app/(app)/sheets/_components/render
 import type { RenderKind } from "@/lib/sheet/layout";
 import type { SheetDocument } from "@/lib/sheet/model";
 
-export function PrintView({ doc, kind, sheetId }: { doc: SheetDocument; kind: RenderKind; sheetId: string }) {
+export function PrintView({ doc, kind, sheetId, symbolGuide = false }: { doc: SheetDocument; kind: RenderKind; sheetId: string; symbolGuide?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   const landscape = doc.layout.orientation === "LANDSCAPE";
 
   useEffect(() => {
     let cancelled = false;
-    renderSheetPagesInBrowser(doc, kind)
+    renderSheetPagesInBrowser(doc, kind, undefined, { symbolGuide })
       .then(({ svgs }) => {
         if (cancelled || !host.current) return;
         host.current.replaceChildren(
@@ -33,7 +33,7 @@ export function PrintView({ doc, kind, sheetId }: { doc: SheetDocument; kind: Re
     return () => {
       cancelled = true;
     };
-  }, [doc, kind, landscape]);
+  }, [doc, kind, landscape, symbolGuide]);
 
   return (
     <>

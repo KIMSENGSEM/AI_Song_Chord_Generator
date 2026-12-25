@@ -383,3 +383,114 @@ export function parseSheetMeta(text: string): SheetMeta {
   if (ts) meta.timeSignature = { beats: Number(ts[1]), beatUnit: Number(ts[2]) as 2 | 4 | 8 };
   return meta;
 }
+
+// ───────────────────────────── Handwritten chord sheets ─────────────────────────────
+
+/** Characters the chord band is OCR'd with (per token): roots, qualities, extensions, "%" and "/". */
+export const CHORD_CHAR_WHITELIST = "ABCDEFGmaj79sud46b#/%+";
+
+/** Tokens a handwritten "%" (repeat previous bar / chord) is commonly read as. */
+const HANDWRITTEN_REPEAT_RE = /^(%|[o0O°.]?\/[o0O°.]?|[o0O°]\/[o0O°]?|°%|%[o0°]|\/\.|\.\/)$/;
+
+/**
+ * Repair one token read from a handwritten chord band (already restricted to chord characters).
+ * Returns the canonical chord ("%" for a repeat sign) or null when the token is not a chord.
+ *
+ * Handwriting confusions undone here (only ever applied to tokens from the chord band above a
+ * staff, never to free text): "6"→"G" and "8"→"B" as the root, "0"→"D" as the root, "Bt"/"BZ"/"B1"
+ * →"B7" (a 7 read as t/T/Z/z/1/l/I/?), "Ern"/"En"/"Eni"/"Ein"→"Em", "c"→"C", "G0"/"Go" (a whole
+ * note next to the letter) → "G", trailing hold marks "G •–" → "G".
+ */
+export function repairHandwrittenChord(raw: string): string | null {
+  let s = raw.trim().replace(/\s+/g, "");
+  if (!s) return null;
+  if (HANDWRITTEN_REPEAT_RE.test(s)) return "%";
+  s = s.replace(/^[|([{'"`,.:;]+/, "").replace(/[|)\]}'"`,.:;•·\-–—_~]+$/, "");
+  if (!s) return null;
+  // Root.
+  s = s.replace(/^6/, "G").replace(/^8/, "B").replace(/^0(?=$|[7m91tTzZ])/, "D").replace(/^([a-g])/, (c) => c.toUpperCase());
+  if (!/^[A-G]/.test(s)) return null;
+  const root = /^[A-G][#b]?/.exec(s)![0];
+  let rest = s.slice(root.length);
+  // Minor written as "rn", "n", "ni", "in", "nn", "M" (handwritten m is often taller).
+  rest = rest.replace(/^(rn|ni|in|nn|n|rm)/, "m");
+  // A seven read as t / T / Z / z / 1 / l / I / ? / >.
+  rest = rest.replace(/^(m?)[tTzZ1lI?>](?=$|[^0-9])/, "$17");
+  // Whole-note head or hold dot next to the letter.
+  rest = rest.replace(/[o0O°]+$/, "");
+  const candidate = root + rest;
+  const parsed = parseChordToken(candidate);
+  if (parsed) return parsed.normalized;
+  // Last resort: keep only the root (+ "m"/"7") when the tail is clearly noise.
+  const simple = /^(m7|m|7)?/.exec(rest)![0];
+  if (rest.length > simple.length && rest.length - simple.length <= 1) {
+    const p = parseChordToken(root + simple);
+    if (p) return p.normalized;
+  }
+  return null;
+}
+
+/** Instrument / cue words written under the staff on band sheets. */
+const CUE_WORDS = [
+  "OR", "ORG", "VIO", "VIOLIN", "BASS", "GT", "GTR", "GUITAR", "SAX", "TP", "TPT", "TRP", "PIANO", "PNO", "KB", "KEY", "KEYS",
+  "DR", "DRUM", "DRUMS", "FL", "FLUTE", "STR", "STRINGS", "BRASS", "ACC", "TUTTI", "SOLO", "ALL", "SYN", "SYNTH", "PAD", "VOC",
+];
+
+/**
+ * Parse a cue such as "OR+VIO", "BASS", "VIO" (as OCR'd, maybe without the "+", with 0 for O or 5
+ * for S). Returns the cue in canonical form or null when the text is not a known cue.
+ */
+export function parseCue(raw: string): string | null {
+  const s = raw
+    .toUpperCase()
+    .replace(/0/g, "O")
+    .replace(/5/g, "S")
+    .replace(/1/g, "I")
+    .replace(/[^A-Z+]/g, "");
+  if (s.length < 2 || s.length > 24) return null;
+  const parts: string[] = [];
+  for (const chunk of s.split("+").filter(Boolean)) {
+    // Greedy segmentation into known words (longest first), tolerating one slip in words of ≥ 4 letters.
+    let rest = chunk;
+    while (rest.length > 0) {
+      const exact = [...CUE_WORDS].sort((a, b) => b.length - a.length).find((w) => rest.startsWith(w));
+      if (exact) {
+        parts.push(exact);
+        rest = rest.slice(exact.length);
+        continue;
+      }
+      // One slip: a dropped letter ("VO", "VI" → VIO) or a misread one ("BA5S" → BASS); 3-letter
+      // words only when the chunk is the whole remaining text, so short noise is not matched.
+      const fuzzy = CUE_WORDS.filter((w) => w.length >= 4 || (w.length === 3 && rest.length >= 2 && rest.length <= 3)).find(
+        (w) => rest.length >= w.length - 1 && editDistance(rest.slice(0, w.length), w) <= 1,
+      );
+      if (fuzzy && rest.length <= fuzzy.length + 1) {
+        parts.push(fuzzy);
+        rest = rest.slice(Math.min(rest.length, fuzzy.length));
+        continue;
+      }
+      return null;
+    }
+  }
+  return parts.length ? parts.join("+") : null;
+}
+
+/**
+ * Metronome mark in header text: "(♩ = 103)", "J=103", "♩ =103", "= 103". Returns the bpm (30–300)
+ * or null. Digits come from a digits-only re-read, so no letter→digit guessing happens here.
+ */
+export function parseTempoMark(text: string): number | null {
+  const m = /(?:[♩Jj𝅘𝅥d]\s*)?=\s*\(?\s*(\d{2,3})\b/.exec(text);
+  if (!m) return null;
+  const v = Number(m[1]);
+  return v >= 30 && v <= 300 ? v : null;
+}
+
+/** "Tel: 012 345 678"-like contact numbers are never copied into titles or names. */
+export function stripPhoneNumbers(text: string): string {
+  return text
+    .replace(/\b(?:tel|phone|ph|mobile|mob)\s*[:.]?\s*[+()\d][\d\s().-]{5,}\d/gi, " ")
+    .replace(/[+(]?\d[\d\s().-]{6,}\d/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}

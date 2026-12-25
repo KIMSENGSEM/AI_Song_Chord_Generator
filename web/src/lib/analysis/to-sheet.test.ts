@@ -226,6 +226,16 @@ describe("analysisToSheet melody", () => {
     expect(symbols(doc)).toEqual(["Dm@1", "Bb@1", "F@1", "C@1"]);
   });
 
+  it("reports the melody verdict and leaves an unreliable melody off the sheet", () => {
+    const shaky = Array.from({ length: 24 }, (_, i) => ({ ...note(i * 2, 2, 60 + ((i * 5) % 12)), confidence: 0.3 }));
+    let verdict: { ok: boolean; reason?: string } | undefined;
+    const doc = analysisToSheet(result({ chords: fourChords, melody: shaky }), meta, { onMelody: (q) => (verdict = q) });
+    expect(verdict?.ok).toBe(false);
+    expect(verdict?.reason).toBeTruthy();
+    expect(allBars(doc).every((b) => b.melody === undefined)).toBe(true);
+    expect(doc.layout.barsPerSystem).toBe(4);
+  });
+
   it("ignores garbage melody entries from stored JSON", () => {
     const doc = analysisToSheet(
       result({ chords: fourChords, melody: [{ startMs: Number.NaN, endMs: 5, midi: 60 }, { startMs: 100, endMs: 50, midi: 60 }] }),

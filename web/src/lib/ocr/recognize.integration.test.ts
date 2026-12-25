@@ -9,6 +9,9 @@ import { sheetDocumentSchema } from "@/lib/sheet/model";
 import { prepareImage, preparePdf } from "./input";
 import { createOcrEngine, recognizeDocument, recognitionToSheet, type OcrEngine } from "./recognize";
 import {
+  BAND_SHEET_BARS,
+  BAND_SHEET_CUES,
+  renderBandSheetPng,
   FIXTURE_ARTIST,
   FIXTURE_BARS,
   FIXTURE_CHORDS,
@@ -71,6 +74,29 @@ describe.skipIf(skip)("OCR integration (real tesseract)", () => {
       const bars = doc.sections.flatMap((s) => s.bars.map((b) => b.chords.map((c) => c.symbol)));
       expect(bars).toEqual(FIXTURE_BARS);
       expect(doc.sections[0].bars[0].lyrics).toMatch(/Walking/);
+    },
+    T,
+  );
+
+  it(
+    "reads a band lead sheet: chords on the staves token by token, cues, % and a one-line header",
+    async () => {
+      const page = await prepareImage(renderBandSheetPng(), 1);
+      const t0 = Date.now();
+      const result = await recognizeDocument([page], { engine });
+      const doc = recognitionToSheet(result, { title: "Band" });
+      const bars = doc.sections.flatMap((s) => s.bars);
+      console.info("[ocr band sheet]", Date.now() - t0, "ms; bars:", bars.map((b) => b.chords.map((c) => c.symbol).join(" ")).join(" | "));
+      expect(result.pages[0].staves).toHaveLength(2);
+      expect(result.header?.layout).toBe("line");
+      expect(result.meta.bpm).toBe(96);
+      expect(doc.layout).toMatchObject({ header: "line", tempoMark: true, barsPerSystem: 4 });
+      // "%" in the chord row repeats the previous chord.
+      const want = BAND_SHEET_BARS.map((b, i) => (b[0] === "%" ? BAND_SHEET_BARS[i - 1] : b).join(" "));
+      expect(bars.map((b) => b.chords.map((c) => c.symbol).join(" "))).toEqual(want);
+      expect(bars[2].chords.map((c) => c.beat)).toEqual([1, 3]);
+      for (const [bar, cue] of BAND_SHEET_CUES) expect(bars[bar].cue).toBe(cue);
+      expect(doc.title).toBe("Band");
     },
     T,
   );

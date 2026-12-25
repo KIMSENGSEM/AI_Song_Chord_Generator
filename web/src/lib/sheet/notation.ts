@@ -33,6 +33,8 @@ import {
   drawEmptyMessage,
   drawFooter,
   drawHeader,
+  drawLine as line,
+  drawMarkRow,
   drawText,
   GLYPHS,
   measureText,
@@ -78,6 +80,11 @@ function slashNotes(doc: SheetDocument): BarNotes {
   for (const n of notes) n.setStemStyle({ strokeStyle: "none", fillStyle: "none" }).setFlagStyle({ strokeStyle: "none", fillStyle: "none" });
   const q = 4 / doc.timeSignature.beatUnit;
   return { notes, offsets: notes.map((_, i) => i * q), soft: false, proportional: false, beams: [] };
+}
+
+/** No notes at all: an empty staff bar (handwritten look) or a simile bar (the sign is drawn separately). */
+function emptyBar(): BarNotes {
+  return { notes: [], offsets: [], soft: true, proportional: true, beams: [] };
 }
 
 function wholeRest(): BarNotes {
@@ -168,7 +175,8 @@ function drawSystem(pc: PageCanvas, doc: SheetDocument, layout: SheetLayout, sys
       if (sys.showClef) stave.addClef("treble");
       if (sys.showKey) stave.addKeySignature(keySpec);
       if (sys.showTime) {
-        const common = lead && ts.beatUnit === (ts.beats === 2 ? 2 : 4) && (ts.beats === 4 || ts.beats === 2);
+        // The handwritten look (one-line header) writes 4/4 as numbers, like the reference sheet.
+        const common = lead && layout.header !== "line" && ts.beatUnit === (ts.beats === 2 ? 2 : 4) && (ts.beats === 4 || ts.beats === 2);
         stave.addTimeSignature(common ? (ts.beats === 4 ? "C" : "C|") : `${ts.beats}/${ts.beatUnit}`);
       }
       if (!lead) stave.setMeasure(bar.measure);
@@ -177,10 +185,16 @@ function drawSystem(pc: PageCanvas, doc: SheetDocument, layout: SheetLayout, sys
     stave.setEndBarType(barlineType(bar.endBarline));
     stave.setContext(ctx).draw();
 
-    let bn: BarNotes;
-    if (bar.showMelody && bar.bar.melody?.length) bn = melodyNotes(doc, bar.bar.melody);
-    else if (layout.hasMelody || bar.bar.chords.length === 0) bn = wholeRest();
-    else bn = slashNotes(doc);
+    const bn = barNotes(doc, layout, bar);
+    if (bn.notes.length === 0) {
+      // Simile / empty bar: no voice; the simile sign is centred on the middle staff line.
+      if (bar.bar.simile) drawSimile(pc, layout, sys, bar, stave);
+      else if (bar.simile2 === "first") drawSimile2(pc, layout, sys, bar);
+      if (state.pendingTie) state.pendingTie = undefined;
+      for (const c of chordPositions(doc, bar, stave, bn)) chords.push({ x: c.x * scale, symbol: c.symbol, bar });
+      drawBarExtras(pc, layout, sys, bar);
+      continue;
+    }
 
     const voice = new Voice({ numBeats: ts.beats, beatValue: ts.beatUnit });
     if (bn.soft) voice.setMode(Voice.Mode.SOFT);
@@ -220,14 +234,7 @@ function drawSystem(pc: PageCanvas, doc: SheetDocument, layout: SheetLayout, sys
     }
 
     for (const c of chordPositions(doc, bar, stave, bn)) chords.push({ x: c.x * scale, symbol: c.symbol, bar });
-
-    if (bar.repeatTimes && bar.repeatTimes > 2) {
-      drawText(pc, `×${bar.repeatTimes}`, bar.x + bar.width - 2, sys.staffY - 3 * fs, { size: 10 * fs, weight: "bold", align: "right" });
-    }
-    if (bar.bar.lyrics?.trim()) {
-      drawText(pc, bar.bar.lyrics.trim(), bar.x + (bar.isFirstInSystem ? sys.prefixWidth : 0) + 6, sys.lyricY, { size: 9.5 * fs, style: "italic", color: MUTED });
-    }
-    drawBarMarks(pc, layout, sys, bar);
+    drawBarExtras(pc, layout, sys, bar);
   }
 
   // Chords on one baseline; push right when a chord would collide with the previous one.
@@ -256,10 +263,51 @@ function drawSystem(pc: PageCanvas, doc: SheetDocument, layout: SheetLayout, sys
   }
 
   // Lead-sheet measure numbers: italic, at the start of every system but the first.
-  if (lead && sys.showMeasureNumber && sys.bars.length) {
+  if (lead && layout.header !== "line" && sys.showMeasureNumber && sys.bars.length) {
     drawText(pc, String(sys.bars[0].measure), sys.x - 1, sys.staffY - 5 * fs, { size: 9 * fs, style: "italic" });
   }
   drawVoltas(pc, layout, sys);
+}
+
+/**
+ * What a bar draws: its melody; nothing for a simile bar; for a bar without melody a whole rest (or an empty
+ * bar in the handwritten look) when other bars carry melody, else rhythm slashes (chord-only sheets).
+ */
+function barNotes(doc: SheetDocument, layout: SheetLayout, bar: LayoutBar): BarNotes {
+  if (bar.bar.simile || bar.simile2) return emptyBar();
+  if (bar.showMelody && bar.bar.melody?.length) return melodyNotes(doc, bar.bar.melody);
+  if (layout.hasMelody || bar.bar.chords.length === 0) return layout.emptyBars === "blank" ? emptyBar() : wholeRest();
+  return slashNotes(doc);
+}
+
+/** The one-bar repeat sign (𝄎) centred in the bar's note area, on the middle staff line. */
+function drawSimile(pc: PageCanvas, layout: SheetLayout, sys: LayoutSystem, bar: LayoutBar, stave: Stave) {
+  const scale = layout.scale;
+  const cx = ((stave.getNoteStartX() + stave.getNoteEndX()) / 2) * scale;
+  drawText(pc, GLYPHS.repeat1Bar, cx, sys.staffY + 20 * scale, { size: 40 * scale, family: MUSIC_FONT, align: "center" });
+}
+
+/** The two-bar repeat sign (𝄎) centred on the barline between the two repeated bars (mid-bar if the pair breaks). */
+function drawSimile2(pc: PageCanvas, layout: SheetLayout, sys: LayoutSystem, bar: LayoutBar) {
+  const scale = layout.scale;
+  const next = sys.bars[sys.bars.indexOf(bar) + 1];
+  const cx = next?.simile2 === "second" ? next.x : bar.x + (bar.isFirstInSystem ? sys.prefixWidth : 0) + (bar.width - (bar.isFirstInSystem ? sys.prefixWidth : 0)) / 2;
+  drawText(pc, GLYPHS.repeat2Bars, cx, sys.staffY + 20 * scale, { size: 40 * scale, family: MUSIC_FONT, align: "center" });
+}
+
+/** Per-bar texts that do not depend on notes: "×N", the bar's lyric line, the cue below the staff and the marks above. */
+function drawBarExtras(pc: PageCanvas, layout: SheetLayout, sys: LayoutSystem, bar: LayoutBar) {
+  const fs = layout.fontScale;
+  const left = bar.x + (bar.isFirstInSystem ? sys.prefixWidth : 0) + (bar.repeatBegin ? 8 * fs : 0);
+  if (bar.repeatTimes && bar.repeatTimes > 2) {
+    drawText(pc, `×${bar.repeatTimes}`, bar.x + bar.width - 2, sys.staffY - 3 * fs, { size: 10 * fs, weight: "bold", align: "right" });
+  }
+  if (bar.bar.lyrics?.trim()) {
+    drawText(pc, bar.bar.lyrics.trim(), bar.x + (bar.isFirstInSystem ? sys.prefixWidth : 0) + 6, sys.lyricY, { size: 9.5 * fs, style: "italic", color: MUTED });
+  }
+  const cue = bar.bar.cue?.trim();
+  if (cue && sys.cueY !== undefined) drawText(pc, cue, left + 4, sys.cueY, { size: 9 * fs });
+  drawBarMarks(pc, layout, sys, bar);
 }
 
 /** Volta brackets ("1.", "2.") over consecutive bars. */
@@ -282,94 +330,23 @@ function drawVoltas(pc: PageCanvas, layout: SheetLayout, sys: LayoutSystem) {
   }
 }
 
-function line(pc: PageCanvas, x1: number, y1: number, x2: number, y2: number, width = 0.7) {
-  const { ctx, u } = pc;
-  ctx.save();
-  ctx.setLineWidth(u(width));
-  ctx.beginPath();
-  ctx.moveTo(u(x1), u(y1));
-  ctx.lineTo(u(x2), u(y2));
-  ctx.stroke();
-  ctx.restore();
-}
-
-function circle(pc: PageCanvas, cx: number, cy: number, r: number) {
-  const { ctx, u } = pc;
-  ctx.save();
-  ctx.setLineWidth(u(0.9));
-  ctx.beginPath();
-  ctx.arc(u(cx), u(cy), u(r), 0, Math.PI * 2, false);
-  ctx.stroke();
-  ctx.restore();
-}
-
-function rect(pc: PageCanvas, x: number, y: number, w: number, h: number) {
-  const { ctx, u } = pc;
-  ctx.save();
-  ctx.setLineWidth(u(0.9));
-  ctx.beginPath();
-  ctx.rect(u(x), u(y), u(w), u(h));
-  ctx.stroke();
-  ctx.restore();
-}
-
-const RIGHT_MARKS: Partial<Record<NonNullable<LayoutBar["bar"]["marks"]>[number], string>> = {
-  dsAlCoda: "D.S. al Coda",
-  dcAlFine: "D.C. al Fine",
-  dsAlFine: "D.S. al Fine",
-  fine: "Fine",
-};
-
 /** Section label, rehearsal mark, segno/coda, small text (left) and navigation texts (right) above a bar. */
 function drawBarMarks(pc: PageCanvas, layout: SheetLayout, sys: LayoutSystem, bar: LayoutBar) {
   if (sys.markY === undefined) return;
   const fs = layout.fontScale;
-  const y = sys.markY;
-  const marks = bar.bar.marks ?? [];
   let x = bar.isFirstInSystem ? bar.x + 2 : bar.x + 4;
   if (bar.repeatBegin) x += 4;
-  if (bar.sectionLabel) {
-    const size = 9.5 * fs;
-    const w = measureText(pc, bar.sectionLabel, { size, weight: "bold" });
-    rect(pc, x, y - size * 0.95, w + 6 * fs, size * 1.3);
-    drawText(pc, bar.sectionLabel, x + 3 * fs, y, { size, weight: "bold" });
-    x += w + 12 * fs;
-  }
-  if (bar.bar.rehearsal) {
-    const size = 10 * fs;
-    const text = bar.bar.rehearsal;
-    const w = measureText(pc, text, { size, weight: "bold" });
-    const r = Math.max(w / 2 + 2.5 * fs, 7 * fs);
-    circle(pc, x + r, y - size * 0.35, r);
-    drawText(pc, text, x + r, y, { size, weight: "bold", align: "center" });
-    x += r * 2 + 6 * fs;
-  }
-  if (marks.includes("segno")) {
-    drawText(pc, GLYPHS.segno, x, y + 1 * fs, { size: 26 * layout.scale, family: MUSIC_FONT });
-    x += 16 * fs;
-  }
-  if (marks.includes("coda")) {
-    drawText(pc, GLYPHS.coda, x, y - 4 * fs, { size: 30 * layout.scale, family: MUSIC_FONT });
-    x += 18 * fs;
-  }
-  if (bar.bar.text) {
-    drawText(pc, bar.bar.text, x, y, { size: 10 * fs, style: "italic" });
-  }
-  // Right side: navigation instructions at the end of the bar.
-  const right = bar.x + bar.width - 3;
-  let rx = right;
-  if (marks.includes("toCoda")) {
-    drawText(pc, GLYPHS.coda, rx, y - 3 * fs, { size: 22 * layout.scale, family: MUSIC_FONT, align: "right" });
-    rx -= 15 * fs;
-    drawText(pc, "To Coda", rx, y, { size: 9.5 * fs, style: "italic", align: "right" });
-    rx -= measureText(pc, "To Coda", { size: 9.5 * fs, style: "italic" }) + 6 * fs;
-  }
-  for (const [mark, label] of Object.entries(RIGHT_MARKS)) {
-    if (!marks.includes(mark as never) || !label) continue;
-    const bold = mark === "fine";
-    drawText(pc, label, rx, y, { size: 9.5 * fs, style: "italic", weight: bold ? "bold" : "normal", align: "right" });
-    rx -= measureText(pc, label, { size: 9.5 * fs, style: "italic", weight: bold ? "bold" : "normal" }) + 6 * fs;
-  }
+  drawMarkRow(pc, {
+    bar: bar.bar,
+    sectionLabel: bar.sectionLabel,
+    x,
+    right: bar.x + bar.width - 3,
+    y: sys.markY,
+    fs,
+    glyphScale: layout.scale,
+    // Handwritten look: a coda that starts a system sits in the left margin, level with the chords.
+    codaInMargin: bar.isFirstInSystem && layout.header === "line" ? { x: sys.x - 3 * fs, y: sys.chordY - 2 * fs } : undefined,
+  });
 }
 
 /** Render one page of a NOTATION layout into an SVG element (owned by `document`). */

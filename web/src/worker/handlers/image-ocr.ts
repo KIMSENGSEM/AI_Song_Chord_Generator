@@ -82,6 +82,7 @@ export const imageOcrHandler: JobHandler<"IMAGE_OCR"> = async ({ userId, payload
       ...(result.title ? { title: result.title } : {}),
       ...(result.artist ? { artist: result.artist } : {}),
       meta: result.meta,
+      ...(result.header ? { header: result.header } : {}),
       warnings: result.warnings,
     };
     await db().chordSheetImage.create({
@@ -117,6 +118,7 @@ export const imageOcrHandler: JobHandler<"IMAGE_OCR"> = async ({ userId, payload
   });
 
   const recognizedChords = result.pages.reduce((n, p) => n + p.chords.length, 0);
-  logger.info("ocr.completed", { jobId, sheetId, pages: result.pages.length, recognizedChords, placed: countSheetChords(doc) });
+  const annotations = result.pages.reduce((n, p) => n + (p.annotations?.length ?? 0), 0);
+  logger.info("ocr.completed", { jobId, sheetId, pages: result.pages.length, recognizedChords, annotations, header: result.header?.layout ?? "centered", placed: countSheetChords(doc) });
   return { recognizedChords, pages: result.pages.length };
 };

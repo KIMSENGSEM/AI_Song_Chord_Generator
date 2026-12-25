@@ -18,6 +18,8 @@ export type RenderKind = "CHORD_ONLY" | "NOTATION";
 export type Orientation = "PORTRAIT" | "LANDSCAPE";
 export type SheetStyle = "modern" | "leadsheet";
 export type Paper = "white" | "cream";
+export type HeaderStyle = "centered" | "line";
+export type EmptyBarStyle = "rest" | "blank";
 
 /** A4 in points. */
 export const A4 = { width: 595.28, height: 841.89 } as const;
@@ -57,8 +59,10 @@ export interface LayoutBar {
   /** Total plays for a repeat that ends at this bar (printed as "×N" when N > 2). */
   repeatTimes?: number;
   volta?: LayoutVolta;
-  /** Draw melody notes for this bar (else slashes / a whole rest). */
+  /** Draw melody notes for this bar (else slashes / a whole rest / an empty bar). */
   showMelody: boolean;
+  /** Two-bar repeat (𝄎): "first" = the bar carrying `simile2`, "second" = the bar after it (both draw no notes). */
+  simile2?: "first" | "second";
 }
 
 export interface LayoutSystem {
@@ -84,6 +88,11 @@ export interface LayoutSystem {
   markY?: number;
   voltaY?: number;
   lyricY: number;
+  /** Chord charts: a row above the chords for voltas and road-map marks. */
+  hasMarkRow?: boolean;
+  /** Baseline of instrument cue texts below the staff (notation) or below the chord row (charts); set when a bar has a cue. */
+  cueY?: number;
+  hasCues: boolean;
   bars: LayoutBar[];
 }
 
@@ -108,6 +117,12 @@ export interface SheetLayout {
   totalBars: number;
   /** Any bar draws melody notes (bars without melody then show a whole rest instead of slashes). */
   hasMelody: boolean;
+  /** First-page header: "centered" (big title) or "line" (one line: arranger · tempo · title · singer). */
+  header: HeaderStyle;
+  /** Lines the one-line header needs (1, or 2 when it is too long for one line); 0 for the centred header. */
+  headerLines: number;
+  /** How a bar without melody is drawn when other bars have melody: a whole rest, or an empty bar (handwritten look). */
+  emptyBars: EmptyBarStyle;
   pages: LayoutPage[];
 }
 
@@ -137,6 +152,8 @@ export const NOTATION_ROWS = {
   staff: 40,
   belowMin: 16,
   lyric: 18,
+  /** Instrument cue row below the staff ("OR+VIO", "BASS"). */
+  cue: 16,
   top: 4,
 } as const;
 
@@ -158,7 +175,132 @@ export function tempoMark(doc: SheetDocument): string | undefined {
   return doc.tempoText?.trim() || undefined;
 }
 
-function headerHeight(doc: SheetDocument, fontScale: number, style: SheetStyle) {
+/** Metronome mark "♩ = 103" when `layout.tempoMark` is on and the sheet has a tempo. */
+export function metronomeMark(doc: SheetDocument): { bpm: number; text: string } | undefined {
+  if (!doc.layout.tempoMark || !doc.bpm) return undefined;
+  const bpm = Math.round(doc.bpm);
+  return { bpm, text: `\u2669 = ${bpm}` };
+}
+
+export function headerStyle(doc: SheetDocument): HeaderStyle {
+  return doc.layout.header === "line" ? "line" : "centered";
+}
+
+/**
+ * Empty-bar look. The one-line (handwritten) header goes with the handwritten look, where bars without
+ * melody are left empty instead of carrying a whole rest. (The model has no separate switch yet.)
+ */
+export function emptyBarStyle(doc: SheetDocument): EmptyBarStyle {
+  const set = doc.layout.emptyBars;
+  if (set === "rest" || set === "blank") return set;
+  return headerStyle(doc) === "line" ? "blank" : "rest";
+}
+
+/** "Label: value" — a label typed with its own trailing colon is not doubled; an empty label gives just the value. */
+export function labelled(label: string | undefined, value: string): string {
+  const l = cleanLabel(label);
+  return l ? `${l}: ${value}` : value;
+}
+
+export const HEADER_DEFAULT_LABELS = { arranger: "Arr.", singer: "Singer" } as const;
+
+/** One item of the one-line header: optional label (small) and value. */
+export interface HeaderItem {
+  label?: string;
+  value: string;
+}
+
+/** Contents of the one-line header, left to right. Items whose value is missing are left out (labels too). */
+export interface LineHeader {
+  /** Arranger, contact note — left. */
+  left: HeaderItem[];
+  /** Tempo: style text and/or the metronome mark in parentheses. */
+  tempo?: { text?: string; bpm?: number };
+  /** Title on a dotted leader. */
+  title: HeaderItem;
+  /** Singer — right aligned. */
+  right?: HeaderItem;
+}
+
+function cleanLabel(label: string | undefined, fallback?: string): string | undefined {
+  const raw = label === undefined ? fallback : label;
+  const l = (raw ?? "").trim().replace(/[:\uFF1A]\s*$/, "").trim();
+  return l || undefined;
+}
+
+export function lineHeader(doc: SheetDocument): LineHeader {
+  const left: HeaderItem[] = [];
+  const arranger = doc.arranger?.trim();
+  if (arranger) left.push({ label: cleanLabel(doc.arrangerLabel, HEADER_DEFAULT_LABELS.arranger), value: arranger });
+  const note = doc.headerNote?.trim();
+  if (note) left.push({ value: note });
+  const text = doc.tempoText?.trim() || undefined;
+  const mm = metronomeMark(doc);
+  const tempo = text || mm ? { text, bpm: mm?.bpm } : undefined;
+  const singer = (doc.singer || doc.artist)?.trim();
+  return {
+    left,
+    tempo,
+    title: { label: cleanLabel(doc.titleLabel), value: doc.title.trim() },
+    right: singer ? { label: cleanLabel(doc.singerLabel, HEADER_DEFAULT_LABELS.singer), value: singer } : undefined,
+  };
+}
+
+/** Plain-text rendering of the one-line header (charts' accessibility text, tests). */
+export function lineHeaderText(h: LineHeader): string {
+  const parts = h.left.map((i) => (i.label ? labelled(i.label, i.value) : i.value));
+  if (h.tempo) {
+    const t = [h.tempo.text, h.tempo.bpm ? `(\u2669 = ${h.tempo.bpm})` : undefined].filter(Boolean).join(" ");
+    parts.push(t);
+  }
+  parts.push(h.title.label ? labelled(h.title.label, h.title.value) : h.title.value);
+  if (h.right) parts.push(h.right.label ? labelled(h.right.label, h.right.value) : h.right.value);
+  return parts.join("  ");
+}
+
+/** Font sizes (points, before fontScale) of the one-line header. */
+export const LINE_HEADER_SIZES = { label: 9.5, value: 11.5, title: 13, gap: 12, leaderMin: 40 } as const;
+
+/**
+ * Rough width estimate (points) used only to decide whether the one-line header needs a second line
+ * (layout has no fonts). The renderer measures for real and shrinks text to fit within the chosen lines.
+ */
+export function estimateTextWidth(text: string, size: number): number {
+  let w = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    // Khmer combining signs/subscripts take no width of their own; base letters are wide.
+    if (cp >= 0x17b4 && cp <= 0x17d3) w += 0.05;
+    else if (cp >= 0x1780 && cp <= 0x17ff) w += 0.62;
+    else if (ch === " ") w += 0.25;
+    else if (/[A-Z0-9]/.test(ch)) w += 0.62;
+    else w += 0.48;
+  }
+  return w * size;
+}
+
+function itemWidth(i: HeaderItem, fs: number, valueSize: number): number {
+  const S = LINE_HEADER_SIZES;
+  return (i.label ? estimateTextWidth(`${i.label}: `, S.label * fs) : 0) + estimateTextWidth(i.value, valueSize * fs);
+}
+
+/** Estimated natural width of the one-line header's parts (points). */
+export function lineHeaderWidths(h: LineHeader, fs: number) {
+  const S = LINE_HEADER_SIZES;
+  const left = h.left.reduce((w, i) => w + itemWidth(i, fs, S.value) + S.gap * fs, 0);
+  const tempo = h.tempo ? estimateTextWidth([h.tempo.text, h.tempo.bpm ? `( = ${h.tempo.bpm})` : ""].join(" "), S.value * fs) + 14 * fs + S.gap * fs : 0;
+  const title = itemWidth(h.title, fs, S.title) + S.leaderMin * fs;
+  const right = h.right ? itemWidth(h.right, fs, S.value) + S.gap * fs : 0;
+  return { left, tempo, title, right, total: left + tempo + title + right };
+}
+
+/** 1 when the header fits one line (shrinking down to 80% if needed), else 2 (title on its own line). */
+export function lineHeaderLines(doc: SheetDocument, fontScale: number, contentWidth: number): number {
+  return lineHeaderWidths(lineHeader(doc), fontScale).total * 0.8 <= contentWidth ? 1 : 2;
+}
+
+function headerHeight(doc: SheetDocument, fontScale: number, style: SheetStyle, lines: number) {
+  if (lines > 0) return Math.round((lines === 1 ? 26 : 46) * fontScale);
   if (style === "leadsheet") {
     const composer = doc.composer || doc.artist;
     return Math.round((34 + (composer ? 16 : 0) + (tempoMark(doc) || doc.bpm ? 18 : 0) + 4) * fontScale);
@@ -169,7 +311,7 @@ function headerHeight(doc: SheetDocument, fontScale: number, style: SheetStyle) 
 /** Natural (unstretched) width of a bar in VexFlow units: room for its notes and chord names. */
 export function barNaturalUnits(bar: Bar, showMelody: boolean): number {
   const chordUnits = bar.chords.reduce((w, c) => w + c.symbol.length * 11 + 14, 0) + 16;
-  if (!showMelody || !bar.melody?.length) return Math.max(80, chordUnits);
+  if (!showMelody || !bar.melody?.length || bar.simile) return Math.max(80, chordUnits);
   const NOTE: Record<string, number> = { "1": 30, "2": 26, "4": 23, "8": 19, "16": 15 };
   let notes = 24;
   for (const n of bar.melody) {
@@ -217,7 +359,7 @@ function flattenBars(doc: SheetDocument, style: SheetStyle, showMelody: boolean)
         endBarline = "repeat-end";
         repeatTimes = bar.repeatEnd;
       } else if (isSectionEnd && isLastSection) endBarline = "end";
-      else if (isSectionEnd) endBarline = "double";
+      else if (isSectionEnd || bar.doubleBarEnd) endBarline = "double";
       const melody = barHasMelody(bar, showMelody);
       out.push({
         bar,
@@ -233,9 +375,13 @@ function flattenBars(doc: SheetDocument, style: SheetStyle, showMelody: boolean)
       });
     });
   });
-  // A rehearsal mark starts a new passage: a plain barline before it becomes a double barline.
+  // A rehearsal mark or segno starts a new passage: a plain barline before it becomes a double barline.
+  // The handwritten look (one-line header) also double-bars before a coda, as the reference does.
+  const codaPassage = headerStyle(doc) === "line";
   for (let i = 1; i < out.length; i++) {
-    if (out[i].bar.rehearsal && out[i - 1].endBarline === "single" && !out[i].repeatBegin) out[i - 1].endBarline = "double";
+    const b = out[i].bar;
+    const passage = b.rehearsal || b.marks?.includes("segno") || (codaPassage && b.marks?.includes("coda"));
+    if (passage && out[i - 1].endBarline === "single" && !out[i].repeatBegin) out[i - 1].endBarline = "double";
   }
   return out;
 }
@@ -259,12 +405,13 @@ interface SystemMetrics {
   mark?: number;
   volta?: number;
   lyric: number;
+  cue?: number;
 }
 
 /** Vertical rows of a notation system in VexFlow units, relative to the system top. */
 export function notationSystemMetrics(
   bars: readonly { bar: Bar; showMelody: boolean; sectionLabel?: string; volta?: LayoutVolta }[],
-  opts: { hasLyrics: boolean },
+  opts: { hasLyrics: boolean; hasCues?: boolean },
 ): SystemMetrics {
   const R = NOTATION_ROWS;
   let above = 0;
@@ -291,9 +438,40 @@ export function notationSystemMetrics(
   const chord = y + R.chordAscent;
   const staff = chord + Math.max(R.chordGap, above + 6);
   const staffBottom = staff + R.staff;
-  const lyric = staffBottom + Math.max(R.lyric, below + 14);
-  const height = opts.hasLyrics ? lyric + 6 : staffBottom + Math.max(R.belowMin, below + 6);
-  return { height, staff, chord, mark, volta, lyric };
+  // Cues sit just below the notes; lyrics (if any) go below the cues.
+  const cue = opts.hasCues ? staffBottom + Math.max(R.cue, below + 12) : undefined;
+  const lyricTop = cue !== undefined ? cue + 4 : staffBottom;
+  const lyric = lyricTop + Math.max(R.lyric, cue !== undefined ? R.lyric - 4 : below + 14);
+  const height = opts.hasLyrics ? lyric + 6 : cue !== undefined ? cue + 6 : staffBottom + Math.max(R.belowMin, below + 6);
+  return { height, staff, chord, mark, volta, lyric, cue };
+}
+
+/** Chord charts: height (before fontScale) of the row for voltas and marks above the chords. */
+export const CHART_MARK_ROW = 18;
+
+function chartMarkRow(bars: readonly LayoutBar[]): boolean {
+  return bars.some((b) => b.volta || b.bar.rehearsal || b.bar.text || (b.bar.marks?.length ?? 0) > 0);
+}
+
+/** Absolute rows of a chord-chart system: volta line, marks baseline, cue baseline. */
+function chartRows(sys: { startsSection: boolean; hasMarkRow?: boolean; hasCues: boolean }, y: number, fs: number) {
+  const top = y + (sys.startsSection ? 26 : 0) * fs;
+  const marks = sys.hasMarkRow ? CHART_MARK_ROW : 0;
+  return {
+    ...(sys.hasMarkRow ? { voltaY: round(top + 2 * fs), markY: round(top + 14 * fs) } : {}),
+    ...(sys.hasCues ? { cueY: round(top + (marks + 40 + 7) * fs) } : {}),
+  };
+}
+
+/** Which bars belong to a two-bar repeat: the bar with `simile2` and the bar after it. */
+export function simile2Roles(bars: readonly Bar[]): ("first" | "second" | undefined)[] {
+  const out: ("first" | "second" | undefined)[] = bars.map(() => undefined);
+  for (let i = 0; i < bars.length; i++) {
+    if (!bars[i].simile2 || out[i]) continue;
+    out[i] = "first";
+    if (i + 1 < bars.length) out[i + 1] = "second";
+  }
+  return out;
 }
 
 /** Distribute `available` points over bars in proportion to their natural widths (equal when all equal). */
@@ -308,16 +486,19 @@ export function layoutSheet(doc: SheetDocument, opts: LayoutOptions): SheetLayou
   const paper: Paper = doc.layout.paper ?? "white";
   const orientation = opts.orientation ?? doc.layout.orientation;
   const fontScale = clamp(opts.fontScale ?? doc.layout.fontScale, 0.6, 2);
-  const barsPerSystem = clamp(Math.round(opts.barsPerSystem ?? doc.layout.barsPerSystem), 1, 8);
+  const barsPerSystem = clamp(Math.round(opts.barsPerSystem ?? doc.layout.barsPerSystem), 1, 12);
   const { width, height } = pageSize(orientation);
   const scale = kind === "NOTATION" ? (style === "leadsheet" ? LEADSHEET_SCALE : NOTATION_SCALE) * fontScale : 1;
   const contentWidth = width - MARGIN * 2;
-  const hdr = headerHeight(doc, fontScale, style);
+  const header = headerStyle(doc);
+  const headerLines = header === "line" ? lineHeaderLines(doc, fontScale, contentWidth) : 0;
+  const hdr = headerHeight(doc, fontScale, style, headerLines);
   const hasMelody = kind === "NOTATION" && docHasMelody(doc);
   const showMelody = hasMelody;
 
   const flat = flattenBars(doc, style, showMelody);
-  const voltas = kind === "NOTATION" ? computeVoltas(flat) : flat.map(() => undefined);
+  const voltas = computeVoltas(flat);
+  const simile2 = simile2Roles(flat.map((f) => f.bar));
   const totalBars = flat.length;
   const continuous = kind === "NOTATION" && style === "leadsheet";
 
@@ -336,6 +517,11 @@ export function layoutSheet(doc: SheetDocument, opts: LayoutOptions): SheetLayou
         group.push(i++);
         used += w;
       }
+      // Never split a two-bar repeat across systems: move its first bar to the next system.
+      if (group.length > 1 && simile2[group[group.length - 1]] === "first" && i < flat.length) {
+        group.pop();
+        i--;
+      }
       groups.push(group);
     }
   } else {
@@ -344,11 +530,15 @@ export function layoutSheet(doc: SheetDocument, opts: LayoutOptions): SheetLayou
       const group: number[] = [];
       do group.push(i++);
       while (i < flat.length && !flat[i].sectionStart && group.length < barsPerSystem);
+      if (group.length > 1 && simile2[group[group.length - 1]] === "first" && i < flat.length && !flat[i].sectionStart) {
+        group.pop();
+        i--;
+      }
       groups.push(group);
     }
   }
 
-  type Pending = Omit<LayoutSystem, "y" | "index" | "staffY" | "chordY" | "markY" | "voltaY" | "lyricY"> & { metrics?: SystemMetrics };
+  type Pending = Omit<LayoutSystem, "y" | "index" | "staffY" | "chordY" | "markY" | "voltaY" | "lyricY" | "cueY"> & { metrics?: SystemMetrics };
   const pending: Pending[] = [];
   let measure = 1;
   groups.forEach((group, gi) => {
@@ -385,18 +575,20 @@ export function layoutSheet(doc: SheetDocument, opts: LayoutOptions): SheetLayou
         showMelody: fb.showMelody,
       };
       if (voltas[fi]) lb.volta = voltas[fi];
+      if (simile2[fi]) lb.simile2 = simile2[fi];
       x += w;
       return lb;
     });
     const hasLyrics = bars.some((b) => Boolean(b.bar.lyrics?.trim()) || (b.showMelody && (b.bar.melody ?? []).some((n) => n.lyric?.trim())));
+    const hasCues = bars.some((b) => Boolean(b.bar.cue?.trim()));
     const startsSection = flat[group[0]].sectionStart;
     let sysHeight: number;
     let metrics: SystemMetrics | undefined;
     if (kind === "NOTATION") {
-      metrics = notationSystemMetrics(bars, { hasLyrics });
+      metrics = notationSystemMetrics(bars, { hasLyrics, hasCues });
       sysHeight = metrics.height * scale;
     } else {
-      sysHeight = (startsSection ? 26 : 0) * fontScale + 40 * fontScale + (hasLyrics ? 16 * fontScale : 0);
+      sysHeight = (startsSection ? 26 : 0) * fontScale + (chartMarkRow(bars) ? CHART_MARK_ROW : 0) * fontScale + 40 * fontScale + (hasCues ? 13 * fontScale : 0) + (hasLyrics ? 16 * fontScale : 0);
     }
     pending.push({
       height: round(sysHeight),
@@ -407,6 +599,8 @@ export function layoutSheet(doc: SheetDocument, opts: LayoutOptions): SheetLayou
       showKey: kind === "NOTATION",
       showTime,
       hasLyrics,
+      hasCues,
+      ...(kind === "CHORD_ONLY" && chartMarkRow(bars) ? { hasMarkRow: true } : {}),
       startsSection,
       showMeasureNumber: kind === "NOTATION" && (style === "modern" || !isFirstSystem),
       bars,
@@ -435,6 +629,9 @@ export function layoutSheet(doc: SheetDocument, opts: LayoutOptions): SheetLayou
       markY: at(metrics?.mark),
       voltaY: at(metrics?.volta),
       lyricY: at(metrics?.lyric) ?? round(y),
+      ...(kind === "NOTATION"
+        ? { cueY: at(metrics?.cue) }
+        : chartRows(sys, y, fontScale)),
     });
     y += sys.height + SYSTEM_GAP * fontScale;
   });
@@ -453,6 +650,9 @@ export function layoutSheet(doc: SheetDocument, opts: LayoutOptions): SheetLayou
     footerHeight: FOOTER,
     totalBars,
     hasMelody,
+    header,
+    headerLines,
+    emptyBars: emptyBarStyle(doc),
     pages,
   };
 }

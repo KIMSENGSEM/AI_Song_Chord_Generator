@@ -26,11 +26,11 @@ export function textFontFamily(text: string, base: string = TEXT_FONT): string {
 
 /** Every user-visible string of a sheet (for font loading decisions and sanitizing). */
 export function sheetStrings(doc: SheetDocument): string[] {
-  const out = [doc.title, doc.artist, doc.composer, doc.credit, doc.tempoText];
+  const out = [doc.title, doc.artist, doc.composer, doc.credit, doc.tempoText, doc.arranger, doc.arrangerLabel, doc.singer, doc.singerLabel, doc.titleLabel, doc.headerNote];
   for (const s of doc.sections) {
     out.push(s.label);
     for (const b of s.bars) {
-      out.push(b.lyrics, b.text, b.rehearsal);
+      out.push(b.lyrics, b.text, b.rehearsal, b.cue);
       for (const n of b.melody ?? []) out.push(n.lyric);
     }
   }

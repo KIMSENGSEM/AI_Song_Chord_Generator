@@ -14,7 +14,7 @@ import pytest
 
 import app.analysis as analysis
 from app.analysis import analyze_signal
-from app.melody import extract_melody, key_scale, segment_notes, snap_to_scale
+from app.melody import extract_melody, key_scale, melody_quality, segment_notes, snap_to_scale
 from synth import note_f1, render_song_with_melody
 
 DM = [("Dm", 4), ("Bb", 4), ("F", 4), ("C", 4)] * 4
@@ -57,6 +57,30 @@ def test_melody_shape():
         assert 0 <= n["confidence"] <= 1
         prev_end = n["endMs"]
     assert len({n["confidence"] for n in melody}) > 1
+
+
+def test_result_reports_melody_quality():
+    y, _, _ = render_song_with_melody(DM, 96, 2, True, seed=3)
+    result = analyze_signal(y)
+    q = result["raw"]["melodyQuality"]
+    assert q["omitted"] is False and q["notes"] == len(result["melody"]) > 20
+    assert 0 < q["score"] <= 1 and q["jumpShare"] < 0.2
+
+
+def _notes(midis, conf=0.8, step=500, length=400):
+    return [{"startMs": i * step, "endMs": i * step + length, "midi": m, "confidence": conf} for i, m in enumerate(midis)]
+
+
+def test_melody_quality_gate():
+    good = melody_quality(_notes([69, 71, 73, 71, 69, 66, 64, 66] * 4), duration_s=20, beat_s=0.5)
+    assert not good["omitted"] and good["jumpShare"] == 0
+    jumpy = melody_quality(_notes([57, 81, 57, 81, 69, 45, 69, 93] * 4), duration_s=20, beat_s=0.5)
+    assert jumpy["omitted"] and "octave" in jumpy["reason"]
+    weak = melody_quality(_notes([69, 71] * 10, conf=0.2), duration_s=20)
+    assert weak["omitted"] and "confidence" in weak["reason"]
+    sparse = melody_quality(_notes([69] * 9, step=500, length=100), duration_s=200)
+    assert sparse["omitted"] and sparse["reason"] == "almost no lead line"
+    assert melody_quality([], 10)["notes"] == 0
 
 
 def test_chords_only_song_has_little_or_no_melody():

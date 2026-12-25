@@ -17,19 +17,24 @@ import {
   type Section,
   type SheetDocument,
 } from "@/lib/sheet/model";
-import type { BBox, OcrLine, RecognitionPage, RecognizedChord, SectionRef, SheetMeta, Staff } from "./types";
+import type { Annotation, BBox, HeaderGuess, OcrLine, RecognitionPage, RecognizedChord, SectionRef, SheetMeta, Staff } from "./types";
 
 export interface RecognitionInput {
   title?: string;
   artist?: string;
   meta?: SheetMeta;
+  header?: HeaderGuess;
   pages: RecognitionPage[];
 }
 
 interface LaidBar {
   /** Left edge of the bar (for lyric splitting). */
   x0: number;
+  /** Right edge (staff bars only). */
+  x1?: number;
   chords: RecognizedChord[];
+  /** Cue / simile / volta / repeat marks that fall on this bar (staff bars only). */
+  annotations?: Annotation[];
 }
 
 export interface LaidRow {
@@ -75,6 +80,66 @@ function staffBoundaries(s: Staff): number[] {
     else out[out.length - 1] = Math.max(out[out.length - 1], x);
   }
   return out;
+}
+
+/**
+ * Clean up bars cut from a stave's bar lines:
+ *   - a sliver much narrower than a bar (a stem taken for a bar line) joins the next bar,
+ *   - an empty first segment narrower than a bar is the clef / key / time-signature area,
+ *   - empty trailing segments much wider than a bar are the unused rest of the stave.
+ */
+export function tidyStaffBars(bars: LaidBar[]): LaidBar[] {
+  const w = (b: LaidBar) => (b.x1 ?? b.x0) - b.x0;
+  let out = [...bars];
+  const typical = () => median(out.map(w).filter((x) => x > 0));
+  for (let i = 0; i < out.length; i++) {
+    if (out.length < 2 || w(out[i]) >= typical() * 0.4) continue;
+    if (i + 1 < out.length) out[i + 1] = { ...out[i + 1], x0: out[i].x0, chords: [...out[i].chords, ...out[i + 1].chords] };
+    else out[i - 1] = { ...out[i - 1], x1: out[i].x1, chords: [...out[i - 1].chords, ...out[i].chords] };
+    out.splice(i, 1);
+    i--;
+  }
+  if (out.length > 1 && out[0].chords.length === 0 && w(out[0]) < typical() * 0.75) out = out.slice(1);
+  while (out.length > 1 && out[out.length - 1].chords.length === 0 && w(out[out.length - 1]) > typical() * 1.6) out = out.slice(0, -1);
+  return out;
+}
+
+/** The stave an annotation belongs to: cues hang below it, volta brackets sit above, the rest inside. */
+export function staffForAnnotation(a: Annotation, staves: Staff[]): number | undefined {
+  const y = cy(a.bbox);
+  const x = cx(a.bbox);
+  let best: number | undefined;
+  let bestDist = Infinity;
+  staves.forEach((s, i) => {
+    if (x < s.left - s.spacing * 3 || x > s.right + s.spacing * 3) return;
+    let d: number;
+    if (a.kind === "cue") d = y >= s.bottom - s.spacing ? y - s.bottom : Infinity;
+    else if (a.kind === "volta") d = y <= s.top + s.spacing ? s.top - y : Infinity;
+    else d = y >= s.top - s.spacing && y <= s.bottom + s.spacing ? 0 : Infinity;
+    if (d <= s.spacing * 7 && d < bestDist) {
+      bestDist = d;
+      best = i;
+    }
+  });
+  return best;
+}
+
+function attachAnnotations(bars: LaidBar[], staffIndex: number, page: RecognitionPage) {
+  for (const a of page.annotations ?? []) {
+    if (staffForAnnotation(a, page.staves) !== staffIndex) continue;
+    const hits =
+      a.kind === "volta"
+        ? bars.filter((b) => {
+            const mid = (b.x0 + (b.x1 ?? b.x0)) / 2;
+            return mid >= a.bbox.x0 && mid <= a.bbox.x1;
+          })
+        : (() => {
+            const x = a.kind === "repeatStart" ? a.bbox.x1 : a.kind === "repeatEnd" ? a.bbox.x0 : cx(a.bbox);
+            const hit = bars.find((b, i) => x >= b.x0 - (i === 0 ? 1e9 : 0) && (x < (b.x1 ?? Infinity) || i === bars.length - 1));
+            return hit ? [hit] : [];
+          })();
+    for (const b of hits) b.annotations = [...(b.annotations ?? []), a];
+  }
 }
 
 /** Group chords into chord rows by vertical overlap. */
@@ -158,8 +223,10 @@ export function layoutPage(page: RecognitionPage): LaidRow[] {
         const a = bounds[i];
         const b = bounds[i + 1];
         const last = i + 2 === bounds.length;
-        bars.push({ x0: a, chords: chords.filter((c) => cx(c.bbox) >= a - (i === 0 ? s.spacing * 3 : 0) && (cx(c.bbox) < b || (last && cx(c.bbox) <= b + s.spacing * 3))) });
+        bars.push({ x0: a, x1: b, chords: chords.filter((c) => cx(c.bbox) >= a - (i === 0 ? s.spacing * 3 : 0) && (cx(c.bbox) < b || (last && cx(c.bbox) <= b + s.spacing * 3))) });
       }
+      bars = tidyStaffBars(bars);
+      attachAnnotations(bars, si, page);
     } else {
       bars = chords.length ? barsFromSpacing(chords) : [];
     }
@@ -215,6 +282,9 @@ function beatsFor(bar: LaidBar, nextX0: number | undefined, beatsPerBar: number)
     if (k === 0) beat = 1;
     else if (width) beat = 1 + Math.round(((c.bbox.x0 - bar.x0) / width) * beatsPerBar);
     else beat = 1 + Math.round(((k * beatsPerBar) / chords.length) * 2) / 2;
+    // Two chords in an even-metre bar split it in half (beats 1 and 3 in 4/4) unless the second
+    // one clearly sits on the last beat; handwritten spacing is too loose for finer placement.
+    if (k === 1 && chords.length === 2 && beatsPerBar % 2 === 0 && beatsPerBar >= 4 && beat < beatsPerBar) beat = beatsPerBar / 2 + 1;
     beat = Math.min(beatsPerBar + 0.5, Math.max(beat, prev + 0.5));
     if (beat > beatsPerBar + 0.5 || beat > 16) return; // more chords than half-beats: drop extras
     prev = beat;
@@ -230,9 +300,23 @@ function lyricLinesBelow(row: LaidRow, nextRowY0: number, lines: OcrLine[]): Ocr
     .sort((a, b) => a.bbox.y0 - b.bbox.y0)[0];
 }
 
+/** Header fields the user confirmed (or the recognizer read) for the sheet. */
+export interface HeaderFields {
+  layout?: "centered" | "line";
+  arranger?: string;
+  arrangerLabel?: string;
+  singer?: string;
+  singerLabel?: string;
+  titleLabel?: string;
+  tempoMark?: boolean;
+  /** Overrides the recognized bpm (the user typed it). null clears it. */
+  bpm?: number | null;
+}
+
 export interface ConvertOptions {
   title?: string;
   artist?: string;
+  header?: HeaderFields;
   /** Collected conversion notes (truncation etc.). */
   warnings?: string[];
 }
@@ -247,8 +331,10 @@ export function recognitionToSheet(input: RecognitionInput, opts: ConvertOptions
 
   type Event = { y: number; page: number } & ({ type: "section"; section: SectionRef } | { type: "row"; row: LaidRow; lyrics?: OcrLine });
   const events: Event[] = [];
+  const staffRowBars: number[] = [];
   for (const page of [...input.pages].sort((a, b) => a.pageNumber - b.pageNumber)) {
     const rows = layoutPage(page);
+    for (const r of rows) if (r.staffIndex !== undefined && r.bars.length > 0) staffRowBars.push(r.bars.length);
     const sectionLines = page.lines.filter((l) => l.kind === "section" && l.section);
     rows.forEach((row, i) => {
       const nextY = Math.min(
@@ -264,6 +350,8 @@ export function recognitionToSheet(input: RecognitionInput, opts: ConvertOptions
   const sections: Section[] = [];
   let current: Section | null = null;
   let lastSymbol: string | undefined;
+  let barSeq = 0;
+  let voltaState: { id: string; n: number; lastBar: number } | null = null;
   const newSection = (ref: SectionRef): Section => {
     const s: Section = { id: `s${sections.length + 1}`, kind: ref.kind, label: ref.label, repeat: 1, bars: [] };
     sections.push(s);
@@ -296,13 +384,39 @@ export function recognitionToSheet(input: RecognitionInput, opts: ConvertOptions
         return;
       }
       const resolved = { ...bar, chords: bar.chords.map((c) => (c.normalized === "%" ? { ...c, normalized: lastSymbol ?? "%" } : c)).filter((c) => c.normalized !== "%") };
-      const chords = beatsFor(resolved, row.bars[b + 1]?.x0, ts.beats);
+      const chords = beatsFor(resolved, bar.x1 ?? row.bars[b + 1]?.x0, ts.beats);
       if (chords.length) lastSymbol = chords[chords.length - 1].symbol;
       const words = lyricByBar[b].join(" ").trim().slice(0, 500);
       const out: Bar = { id: `${current!.id}-b${current!.bars.length + 1}`, chords: chords.slice(0, 16), ...(words ? { lyrics: words } : {}) };
+      const marks = bar.annotations ?? [];
+      const cue = marks.filter((a) => a.kind === "cue" && a.text?.trim()).map((a) => a.text!.trim()).join(" ").slice(0, 40);
+      if (cue) out.cue = cue;
+      if (marks.some((a) => a.kind === "simile")) out.simile = true;
+      if (marks.some((a) => a.kind === "repeatStart")) out.repeatStart = true;
+      if (marks.some((a) => a.kind === "repeatEnd")) out.repeatEnd = 2;
+      const volta = marks.find((a) => a.kind === "volta");
+      if (volta) {
+        const given = Number(/\d/.exec(volta.text ?? "")?.[0]);
+        let n: number;
+        if (voltaState && voltaState.id === volta.id && voltaState.lastBar === barSeq - 1) n = voltaState.n;
+        else n = given >= 1 && given <= 8 ? given : voltaState && voltaState.lastBar === barSeq - 1 ? Math.min(8, voltaState.n + 1) : 1;
+        voltaState = { id: volta.id, n, lastBar: barSeq };
+        out.volta = [n];
+      }
+      barSeq++;
       current!.bars.push(out);
     });
   }
+
+  // Bars per system as written: the most common bar count of the staves (the layout allows 1–8).
+  const systemBars = (() => {
+    if (staffRowBars.length === 0) return undefined;
+    const counts = new Map<number, number>();
+    for (const n of staffRowBars) counts.set(n, (counts.get(n) ?? 0) + 1);
+    const [best] = [...counts.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0];
+    if (best > 12) warnings.push(`The sheet has ${best} bars per line; the editor shows at most 12 per line.`);
+    return Math.max(1, Math.min(12, best));
+  })();
 
   // Drop sections with no bars at all (e.g. a marker followed only by lyrics) unless it is the only one.
   const kept = sections.filter((s) => s.bars.length > 0);
@@ -312,15 +426,34 @@ export function recognitionToSheet(input: RecognitionInput, opts: ConvertOptions
     s.id = id;
   });
 
+  const hdr: HeaderFields = { ...(input.header ?? {}), ...(opts.header ?? {}) };
+  const bpm = hdr.bpm === null ? undefined : (hdr.bpm ?? meta.bpm);
+  const text = (v: string | undefined, max: number) => (v ?? "").trim().slice(0, max) || undefined;
   const doc: SheetDocument = {
     schemaVersion: 1,
     title,
     ...(artist ? { artist } : {}),
+    ...(text(hdr.arranger, 200) ? { arranger: text(hdr.arranger, 200) } : {}),
+    ...(text(hdr.arrangerLabel, 40) ? { arrangerLabel: text(hdr.arrangerLabel, 40) } : {}),
+    ...(text(hdr.singer, 200) ? { singer: text(hdr.singer, 200) } : {}),
+    ...(text(hdr.singerLabel, 40) ? { singerLabel: text(hdr.singerLabel, 40) } : {}),
+    ...(text(hdr.titleLabel, 40) ? { titleLabel: text(hdr.titleLabel, 40) } : {}),
     ...(meta.key ? { key: meta.key } : {}),
     transpose: 0,
-    ...(meta.bpm ? { bpm: meta.bpm } : {}),
+    ...(bpm ? { bpm } : {}),
     timeSignature: ts,
-    layout: { orientation: "PORTRAIT", barsPerSystem: 4, accidentals: "auto", fontScale: 1, style: "leadsheet", paper: "white", showMelody: true },
+    layout: {
+      orientation: "PORTRAIT",
+      barsPerSystem: systemBars ?? 4,
+      accidentals: "auto",
+      fontScale: 1,
+      style: "leadsheet",
+      paper: "white",
+      header: hdr.layout ?? "centered",
+      emptyBars: "auto",
+      tempoMark: Boolean(hdr.tempoMark && bpm),
+      showMelody: true,
+    },
     sections: kept,
   };
   return sheetDocumentSchema.parse(doc);

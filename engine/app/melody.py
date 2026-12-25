@@ -262,3 +262,58 @@ def extract_melody(
         midi[v] = cand[p] + np.clip(shift, -0.5, 0.5) * 12.0 / BPO
     times = librosa.frames_to_time(np.arange(n_t), sr=sr, hop_length=hop)
     return segment_notes(midi, s_at, times, hop / sr, key_scale(tonic_pc, mode))
+
+
+# Whole-melody gate (conservative: Node applies a stricter, re-runnable gate on the stored notes).
+GATE_MIN_NOTES = 8
+GATE_MIN_MEDIAN_CONF = 0.35
+GATE_MAX_JUMP_SHARE = 0.45
+GATE_MIN_COVERAGE = 0.05
+
+
+def melody_quality(notes: list[dict], duration_s: float, beat_s: float | None = None) -> dict:
+    """Reliability summary of a transcribed melody, with a verdict.
+
+    coverage: share of the song covered by notes; notesPerBeat: notes per beat over the melody's
+    span; shortShare: notes shorter than 120 ms; jumpShare: consecutive notes (< 1 s apart) that
+    leap ≥ 10 semitones (octave errors); medianConfidence. `omitted` is True with a `reason` when
+    the melody is clearly unreliable — the caller then reports no notes.
+    """
+    n = len(notes)
+    q: dict = {"notes": n, "omitted": False, "reason": None}
+    if n == 0:
+        q.update(score=0.0, coverage=0.0, notesPerBeat=0.0, shortShare=0.0, jumpShare=0.0, medianConfidence=None)
+        return q
+    dur = np.array([(x["endMs"] - x["startMs"]) / 1000.0 for x in notes])
+    conf = np.array([x.get("confidence", 0.0) for x in notes], dtype=float)
+    span = max((notes[-1]["endMs"] - notes[0]["startMs"]) / 1000.0, 1e-6)
+    pairs = jumps = 0
+    for a, b in zip(notes, notes[1:]):
+        if b["startMs"] - a["endMs"] > 1000:
+            continue
+        pairs += 1
+        jumps += abs(b["midi"] - a["midi"]) >= 10
+    jump_share = jumps / pairs if pairs else 0.0
+    coverage = float(dur.sum() / max(duration_s, 1e-6))
+    med_conf = float(np.median(conf))
+    q.update(
+        coverage=round(coverage, 3),
+        notesPerBeat=round(n / (span / beat_s), 3) if beat_s else None,
+        shortShare=round(float(np.mean(dur < 0.12)), 3),
+        jumpShare=round(jump_share, 3),
+        medianConfidence=round(med_conf, 3),
+        score=round(float(np.clip(med_conf * (1 - jump_share) * min(1.0, coverage / 0.25), 0, 1)), 3),
+    )
+    reason = None
+    if n < GATE_MIN_NOTES:
+        reason = "too few notes"
+    elif coverage < GATE_MIN_COVERAGE:
+        reason = "almost no lead line"
+    elif med_conf < GATE_MIN_MEDIAN_CONF:
+        reason = "low pitch confidence"
+    elif pairs >= 8 and jump_share > GATE_MAX_JUMP_SHARE:
+        reason = "unstable pitch track (many octave jumps)"
+    if reason:
+        q["omitted"] = True
+        q["reason"] = reason
+    return q

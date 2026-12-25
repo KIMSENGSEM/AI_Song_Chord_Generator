@@ -24,5 +24,5 @@ async function Print({ params, searchParams }: Pick<PageProps<"/sheets/[id]/prin
   const sheet = await getSheet(session.user.id, id);
   if (!sheet) notFound();
   const kind = sp.kind === "NOTATION" ? "NOTATION" : sp.kind === "CHORD_ONLY" ? "CHORD_ONLY" : sheet.mode === "NOTATION" ? "NOTATION" : "CHORD_ONLY";
-  return <PrintView doc={sheet.content} kind={kind} sheetId={sheet.id} />;
+  return <PrintView doc={sheet.content} kind={kind} sheetId={sheet.id} symbolGuide={sp.guide === "1"} />;
 }

@@ -41,7 +41,7 @@ export const melodyNoteSchema = z.object({
 });
 
 /** Road-map / navigation marks printed on a bar, as on a lead sheet. */
-export const BAR_MARKS = ["segno", "coda", "toCoda", "dsAlCoda", "dcAlFine", "dsAlFine", "fine", "fermata"] as const;
+export const BAR_MARKS = ["segno", "coda", "toCoda", "ds", "dc", "dsAlCoda", "dcAlCoda", "dcAlFine", "dsAlFine", "fine", "fermata"] as const;
 
 export const barSchema = z.object({
   id: z.string().min(1),
@@ -65,6 +65,14 @@ export const barSchema = z.object({
   repeatEnd: z.number().int().min(2).max(8).optional(),
   /** Short text above the staff at this bar ("Ch", "Solo", "rit."). */
   text: z.string().max(40).optional(),
+  /** Instrument / cue text below the staff at this bar ("OR+VIO", "BASS"). */
+  cue: z.string().max(40).optional(),
+  /** Repeat-the-previous-bar sign (%) instead of notes; chords may still be printed above. */
+  simile: z.boolean().optional(),
+  /** Two-bar repeat sign (𝄎 over the barline): this bar and the next repeat the previous two bars. */
+  simile2: z.boolean().optional(),
+  /** Force a double barline at the end of this bar (section change without a new section). */
+  doubleBarEnd: z.boolean().optional(),
 });
 
 export const sectionSchema = z.object({
@@ -83,6 +91,16 @@ export const sheetDocumentSchema = z.object({
   artist: z.string().max(200).optional(),
   /** Composer / songwriter, printed under the title on the right. Falls back to `artist`. */
   composer: z.string().max(200).optional(),
+  /** Arranger, printed with the label `arrangerLabel` (default "Arr.") in the one-line header. */
+  arranger: z.string().max(200).optional(),
+  arrangerLabel: z.string().max(40).optional(),
+  /** Singer, printed with `singerLabel` (default "Singer"), e.g. Khmer "ច្រៀង". */
+  singer: z.string().max(200).optional(),
+  singerLabel: z.string().max(40).optional(),
+  /** Label before the title in the one-line header, e.g. Khmer "បទ". */
+  titleLabel: z.string().max(40).optional(),
+  /** Free contact/info text in the header (e.g. phone) — only what the user typed. */
+  headerNote: z.string().max(120).optional(),
   /** Credit line printed at the bottom of the last page, e.g. "Sok Vannak .10.10.2025". */
   credit: z.string().max(200).optional(),
   /** Tempo/style text above the first system, e.g. "Slow", "Moderato", "Bolero". */
@@ -95,7 +113,7 @@ export const sheetDocumentSchema = z.object({
   timeSignature: z.object({ beats: z.number().int().min(1).max(16), beatUnit: z.union([z.literal(2), z.literal(4), z.literal(8)]) }),
   layout: z.object({
     orientation: z.enum(["PORTRAIT", "LANDSCAPE"]).default("PORTRAIT"),
-    barsPerSystem: z.number().int().min(1).max(8).default(4),
+    barsPerSystem: z.number().int().min(1).max(12).default(4),
     /** Prefer flats or sharps when transposing/rendering. */
     accidentals: z.enum(["auto", "sharps", "flats"]).default("auto"),
     fontScale: z.number().min(0.6).max(2).default(1),
@@ -103,6 +121,12 @@ export const sheetDocumentSchema = z.object({
     style: z.enum(["modern", "leadsheet"]).default("leadsheet"),
     /** Paper colour for previews/PNG/PDF. */
     paper: z.enum(["white", "cream"]).default("white"),
+    /** "centered" = big centred title (first sample); "line" = one-line header: arranger · ♩=bpm · title · singer. */
+    header: z.enum(["centered", "line"]).default("centered"),
+    /** Bars without melody: "rest" = whole rest; "blank" = empty staff (handwritten band-sheet look). Default follows the header style. */
+    emptyBars: z.enum(["auto", "rest", "blank"]).default("auto"),
+    /** Print the tempo as a metronome mark "♩ = 103" (uses bpm). */
+    tempoMark: z.boolean().default(false),
     /** Show melody when bars have it; otherwise rhythm slashes. */
     showMelody: z.boolean().default(true),
   }),
@@ -128,7 +152,7 @@ export function emptySheet(title: string, artist?: string): SheetDocument {
     artist,
     transpose: 0,
     timeSignature: { beats: 4, beatUnit: 4 },
-    layout: { orientation: "PORTRAIT", barsPerSystem: 4, accidentals: "auto", fontScale: 1, style: "leadsheet", paper: "white", showMelody: true },
+    layout: { orientation: "PORTRAIT", barsPerSystem: 4, accidentals: "auto", fontScale: 1, style: "leadsheet", paper: "white", header: "centered", emptyBars: "auto", tempoMark: false, showMelody: true },
     sections: [],
   };
 }

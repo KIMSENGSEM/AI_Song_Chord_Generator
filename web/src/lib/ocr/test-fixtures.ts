@@ -126,3 +126,74 @@ export async function renderTextPdf(): Promise<Buffer> {
   doc.end();
   return done;
 }
+
+/**
+ * Synthetic band lead sheet (one-line header, chords right above the staves, cue words under them,
+ * "%" in the chord row, two chords in one bar, no clef on the second line). Bars as expected.
+ */
+export const BAND_SHEET_BARS = [
+  ["G"], ["C"], ["G", "D7"], ["G"],
+  ["Em"], ["%"], ["A7"], ["D"],
+];
+export const BAND_SHEET_CUES: [number, string][] = [[0, "BASS"], [6, "VIO"]];
+
+export function renderBandSheetPng(): Buffer {
+  const width = 2000;
+  const height = 900;
+  const c = createCanvas(width, height);
+  const g = c.getContext("2d");
+  g.fillStyle = "#ffffff";
+  g.fillRect(0, 0, width, height);
+  g.fillStyle = "#111111";
+  g.strokeStyle = "#111111";
+  g.font = "30px sans-serif";
+  g.fillText("Arr.:  Demo Band", 60, 80);
+  g.fillText("( J = 96 )", 600, 80);
+  g.fillText("Title:", 900, 80);
+  g.fillText("Singer:", 1450, 80);
+  g.fillText("TEST", 1580, 80);
+
+  const sp = 16;
+  const left = 60;
+  const right = 1940;
+  const staffTops = [300, 620];
+  const barXs = [left, 530, 1000, 1470, right];
+  const rows: [string, number][][] = [
+    [["G", 120], ["C", 590], ["G", 1060], ["D7", 1260], ["G", 1530]],
+    [["Em", 120], ["%", 640], ["A7", 1060], ["D", 1530]],
+  ];
+  const cues: [string, number, number][] = [["BASS", 120, 0], ["VIO", 1060, 1]];
+  staffTops.forEach((top, si) => {
+    g.lineWidth = 2;
+    for (let i = 0; i < 5; i++) {
+      g.beginPath();
+      g.moveTo(left, top + i * sp);
+      g.lineTo(right, top + i * sp);
+      g.stroke();
+    }
+    g.lineWidth = 3;
+    for (const x of barXs) {
+      g.beginPath();
+      g.moveTo(x, top);
+      g.lineTo(x, top + 4 * sp);
+      g.stroke();
+    }
+    // A few note heads with stems.
+    g.lineWidth = 2;
+    for (const x of [200, 330, 700, 1150, 1350, 1650]) {
+      const y = top + 2.5 * sp;
+      g.beginPath();
+      g.ellipse(x, y, sp * 0.65, sp * 0.45, -0.35, 0, Math.PI * 2);
+      g.fill();
+      g.beginPath();
+      g.moveTo(x + sp * 0.6, y);
+      g.lineTo(x + sp * 0.6, y - sp * 3.2);
+      g.stroke();
+    }
+    g.font = "bold 46px sans-serif";
+    for (const [s, x] of rows[si]) g.fillText(s, x, top - sp * 0.8);
+    g.font = "bold 30px sans-serif";
+    for (const [s, x, row] of cues) if (row === si) g.fillText(s, x, top + 4 * sp + 48);
+  });
+  return c.toBuffer("image/png");
+}

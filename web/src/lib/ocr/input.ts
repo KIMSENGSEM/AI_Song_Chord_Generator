@@ -122,7 +122,7 @@ export function cropBitmap(bm: Bitmap, x0: number, y0: number, x1: number, y1: n
 }
 
 /** Encode a bitmap (1 = ink) as a black-on-white PNG for the OCR engine. */
-export function bitmapToPng(bm: Bitmap): Buffer {
+export function bitmapToPng(bm: Bitmap, scale = 1): Buffer {
   const rgba = new Uint8ClampedArray(bm.width * bm.height * 4);
   for (let p = 0, i = 0; p < bm.data.length; p++, i += 4) {
     const v = bm.data[p] ? 0 : 255;
@@ -133,7 +133,16 @@ export function bitmapToPng(bm: Bitmap): Buffer {
   }
   const canvas = createCanvas(bm.width, bm.height);
   canvas.getContext("2d").putImageData(new ImageData(rgba, bm.width, bm.height), 0, 0);
-  return canvas.toBuffer("image/png");
+  if (scale <= 1) return canvas.toBuffer("image/png");
+  // Small handwritten tokens read better upscaled (with smoothing) to ~40 px letter height.
+  const w = Math.max(1, Math.round(bm.width * scale));
+  const h = Math.max(1, Math.round(bm.height * scale));
+  const big = createCanvas(w, h);
+  const ctx = big.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(canvas, 0, 0, w, h);
+  return big.toBuffer("image/png");
 }
 
 function targetSize(w: number, h: number): { width: number; height: number } {
