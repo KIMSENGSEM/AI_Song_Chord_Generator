@@ -21,8 +21,11 @@ Pipeline (all at 22 050 Hz, hop 512 ≈ 23 ms):
 
 from __future__ import annotations
 
+import logging
 import math
+import os
 import subprocess
+import time
 from dataclasses import dataclass
 
 import librosa
@@ -30,6 +33,9 @@ import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
 
 from . import ENGINE_ID, ENGINE_VERSION
+from .melody import MelodyTimeout, extract_melody
+
+log = logging.getLogger("engine.analysis")
 
 SR = 22050
 HOP = 512
@@ -463,8 +469,35 @@ def _extend_beats(beats: np.ndarray, y: np.ndarray) -> np.ndarray:
 # ───────────────────────────── main entry ─────────────────────────────
 
 
-def analyze_signal(y: np.ndarray, sr: int = SR) -> dict:
-    """Analyze mono float audio. Returns a dict shaped like `AnalysisResult` (camelCase)."""
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+
+
+def _melody(y_harm: np.ndarray, tuning: float, tonic: int, mode: str, budget_s: float) -> list[dict] | None:
+    """Melody notes, or None when disabled, over budget or failed (never fails the analysis)."""
+    if budget_s <= 0:
+        return None
+    t0 = time.monotonic()
+    try:
+        notes = extract_melody(y_harm, SR, HOP, tuning=tuning, tonic_pc=tonic, mode=mode, deadline=t0 + budget_s)
+    except MelodyTimeout:
+        log.warning("melody extraction exceeded its %.0fs budget; omitted", budget_s)
+        return None
+    except Exception:  # noqa: BLE001 — melody is optional; chords/key/tempo must still be returned
+        log.exception("melody extraction failed; omitted")
+        return None
+    log.info("melody: %d notes in %.1fs", len(notes), time.monotonic() - t0)
+    return notes
+
+
+def analyze_signal(y: np.ndarray, sr: int = SR, melody_budget_s: float | None = None) -> dict:
+    """Analyze mono float audio. Returns a dict shaped like `AnalysisResult` (camelCase).
+
+    `melody_budget_s` (default env ENGINE_MELODY_BUDGET_S or 60; 0 disables) bounds the optional
+    melody transcription: if it runs longer, the result simply has no `melody`."""
     if sr != SR:
         y = librosa.resample(y, orig_sr=sr, target_sr=SR)
     y = np.asarray(y, dtype=np.float32)
@@ -625,7 +658,10 @@ def analyze_signal(y: np.ndarray, sr: int = SR) -> dict:
     if not sections:
         sections = [{"section": "VERSE", "startMs": 0, "endMs": int(round(duration_s * 1000))}]
 
-    return {
+    budget = _env_float("ENGINE_MELODY_BUDGET_S", 60.0) if melody_budget_s is None else melody_budget_s
+    melody = _melody(y_harm, float(tuning), tonic, mode, budget)
+
+    out = {
         "engine": ENGINE_ID,
         "engineVersion": ENGINE_VERSION,
         "durationMs": int(round(duration_s * 1000)),
@@ -637,3 +673,6 @@ def analyze_signal(y: np.ndarray, sr: int = SR) -> dict:
         "chords": chords,
         "sections": sections,
     }
+    if melody is not None:
+        out["melody"] = melody
+    return out

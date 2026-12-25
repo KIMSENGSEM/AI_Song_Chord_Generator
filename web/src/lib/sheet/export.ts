@@ -17,9 +17,11 @@ import PDFDocument from "pdfkit";
 import SVGtoPDF from "svg-to-pdfkit";
 import { Element as VFElement, SVGContext, type SVGFont, type SVGOutlineFont } from "vexflow/bravura";
 import { renderChartPage } from "./chart";
+import { BATTAMBANG_BOLD_BASE64, BATTAMBANG_REGULAR_BASE64 } from "./fonts/battambang";
 import { layoutSheet, pageSize, type Orientation, type RenderKind, type SheetLayout } from "./layout";
 import type { SheetDocument } from "./model";
 import { renderNotationPage } from "./notation";
+import { KHMER_FONT, TEXT_FONT } from "./text-fonts";
 
 export interface RenderOptions {
   kind: RenderKind;
@@ -50,8 +52,11 @@ function vexflowFontBytes(file: string): Buffer {
   return Buffer.from(src.slice(start + 7, end), "base64");
 }
 
-/** fontkit → the outline interface VexFlow's svgWithFontPaths expects. */
-function outlineFont(font: FontkitFont): SVGOutlineFont {
+/** Horizontal shear for synthesized italics (no italic face ships for Academico/Battambang); browsers synthesize similarly. */
+const ITALIC_SLANT = 0.21;
+
+/** fontkit → the outline interface VexFlow's svgWithFontPaths expects. fontkit's layout() shapes complex scripts (Khmer). */
+function outlineFont(font: FontkitFont, slant = 0): SVGOutlineFont {
   const unitsPerEm = font.unitsPerEm;
   return {
     charToGlyphIndex(ch: string) {
@@ -70,7 +75,7 @@ function outlineFont(font: FontkitFont): SVGOutlineFont {
         const pos = run.positions[i];
         const ox = x + (penX + pos.xOffset) * k;
         const oy = y - pos.yOffset * k;
-        parts.push(pathData(glyph.path.commands, ox, oy, k));
+        parts.push(pathData(glyph.path.commands, ox, oy, k, slant));
         penX += pos.xAdvance;
       });
       return { toPathData: (decimals: number) => roundPath(parts.join(""), decimals) };
@@ -78,8 +83,8 @@ function outlineFont(font: FontkitFont): SVGOutlineFont {
   };
 }
 
-function pathData(commands: { command: string; args: number[] }[], ox: number, oy: number, k: number): string {
-  const p = (ax: number, ay: number) => `${ox + ax * k} ${oy - ay * k}`;
+function pathData(commands: { command: string; args: number[] }[], ox: number, oy: number, k: number, slant = 0): string {
+  const p = (ax: number, ay: number) => `${ox + (ax + ay * slant) * k} ${oy - ay * k}`;
   let d = "";
   for (const { command, args } of commands) {
     if (command === "moveTo") d += `M${p(args[0], args[1])}`;
@@ -97,11 +102,16 @@ function roundPath(d: string, decimals: number): string {
 }
 
 const BOLD_ALIAS = "Academico Bold Face";
+const KHMER_BOLD_ALIAS = "Battambang Bold Face";
 
-/** Map a CSS font shorthand that asks for bold Academico onto the separately registered bold face. */
+/** Map a CSS font shorthand that asks for bold Academico/Battambang onto the separately registered bold faces. */
 export function measurementFont(css: string): string {
-  if (!/Academico/.test(css) || !/(^|\s)(bold|[6-9]00)(\s|$)/.test(css)) return css;
-  return css.replace(/(^|\s)(bold|[6-9]00)(?=\s)/, "$1").replace("Academico", BOLD_ALIAS).trim();
+  if (!/Academico|Battambang/.test(css) || !/(^|\s)(bold|[6-9]00)(\s|$)/.test(css)) return css;
+  return css
+    .replace(/(^|\s)(bold|[6-9]00)(?=\s)/, "$1")
+    .replace("Academico", BOLD_ALIAS)
+    .replace(KHMER_FONT, KHMER_BOLD_ALIAS)
+    .trim();
 }
 
 /** A canvas whose 2D context measures bold text with the bold face (see measurementFont). */
@@ -130,6 +140,10 @@ export function nodeRenderEnv(): NodeEnv {
   GlobalFonts.register(academico, "Academico");
   // @napi-rs/canvas resolves one face per alias regardless of weight, so bold gets its own family name.
   GlobalFonts.register(academicoBold, BOLD_ALIAS);
+  const khmer = Buffer.from(BATTAMBANG_REGULAR_BASE64, "base64");
+  const khmerBold = Buffer.from(BATTAMBANG_BOLD_BASE64, "base64");
+  GlobalFonts.register(khmer, KHMER_FONT);
+  GlobalFonts.register(khmerBold, KHMER_BOLD_ALIAS);
 
   const dom = new JSDOM("<!DOCTYPE html><html><body></body></html>");
   // VexFlow's SVGContext creates elements through the global document.
@@ -139,37 +153,60 @@ export function nodeRenderEnv(): NodeEnv {
   const regular = createFont(academico) as FontkitFont;
   const bold = createFont(academicoBold) as FontkitFont;
   const music = createFont(bravura) as FontkitFont;
+  const kh = createFont(khmer) as FontkitFont;
+  const khBold = createFont(khmerBold) as FontkitFont;
+  // svgWithFontPaths takes the first family in a text's font-family list that has each character, so
+  // "Academico, Battambang" draws Latin with Academico and Khmer with Battambang (each run shaped by fontkit).
+  const faces = (family: string, regularFace: FontkitFont, boldFace: FontkitFont): SVGFont[] => [
+    { family, font: outlineFont(regularFace) },
+    { family, font: outlineFont(regularFace, ITALIC_SLANT), style: "italic" },
+    { family, font: outlineFont(boldFace), weight: "bold" },
+    { family, font: outlineFont(boldFace, ITALIC_SLANT), weight: "bold", style: "italic" },
+  ];
   env = {
     document: dom.window.document,
-    fonts: [
-      { family: "Bravura", font: outlineFont(music) },
-      { family: "Academico", font: outlineFont(regular) },
-      { family: "Academico", font: outlineFont(regular), style: "italic" },
-      { family: "Academico", font: outlineFont(bold), weight: "bold" },
-      { family: "Academico", font: outlineFont(bold), weight: "bold", style: "italic" },
-    ],
+    fonts: [{ family: "Bravura", font: outlineFont(music) }, ...faces(TEXT_FONT, regular, bold), ...faces(KHMER_FONT, kh, khBold)],
   };
   return env;
 }
 
 // ───────────────────────────── SVG ─────────────────────────────
 
-/** Characters the bundled text font cannot draw are replaced so export never fails on a title. */
+/** Zero-width characters common in Khmer text; dropped when no font draws them (they only hint line breaks). */
+const ZERO_WIDTH = /[\u200B\u2060\uFEFF]/;
+
+/**
+ * Characters neither text font can draw are replaced so export never fails on a title or lyric.
+ * Academico covers Latin; Battambang covers Khmer (and basic Latin).
+ */
 function sanitizeForFonts(doc: SheetDocument, e: NodeEnv): SheetDocument {
-  const text = e.fonts[1].font;
+  const latin = e.fonts.find((f) => f.family === TEXT_FONT)!.font;
+  const khmer = e.fonts.find((f) => f.family === KHMER_FONT)!.font;
+  const drawable = (ch: string) => ch === " " || latin.charToGlyphIndex(ch) > 0 || khmer.charToGlyphIndex(ch) > 0;
   const clean = (s: string | undefined) =>
-    s === undefined ? s : Array.from(s).map((ch) => (ch === " " || text.charToGlyphIndex(ch) ? ch : "?")).join("");
+    s === undefined
+      ? s
+      : Array.from(s)
+          .filter((ch) => drawable(ch) || !ZERO_WIDTH.test(ch))
+          .map((ch) => (drawable(ch) ? ch : "?"))
+          .join("");
   return {
     ...doc,
     title: clean(doc.title) ?? "",
     artist: clean(doc.artist),
+    composer: clean(doc.composer),
+    credit: clean(doc.credit),
+    tempoText: clean(doc.tempoText),
     sections: doc.sections.map((s) => ({
       ...s,
       label: clean(s.label) ?? "",
       bars: s.bars.map((b) => ({
         ...b,
         lyrics: clean(b.lyrics),
+        text: clean(b.text),
+        rehearsal: clean(b.rehearsal),
         chords: b.chords.map((c) => ({ ...c, symbol: clean(c.symbol) ?? "" })),
+        ...(b.melody ? { melody: b.melody.map((n) => (n.lyric ? { ...n, lyric: clean(n.lyric) } : n)) } : {}),
       })),
     })),
   };

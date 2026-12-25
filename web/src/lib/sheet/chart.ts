@@ -175,6 +175,6 @@ export function renderChartPage(document: Document, doc: SheetDocument, layout: 
   if (page.hasHeader) drawHeader(pc, doc, layout);
   if (layout.totalBars === 0) drawEmptyMessage(pc, layout);
   for (const sys of page.systems) drawSystem(pc, doc, layout, sys);
-  drawFooter(pc, layout, page.number);
+  drawFooter(pc, layout, page.number, doc);
   return pc.svg;
 }

@@ -14,6 +14,8 @@
  *   analysis      { keySignature, keyConfidence, bpm, timeSignature, engine?, engineVersion? } — audio_analysis row
  *   chords        detected_chords rows: { symbol, startMs, endMs, confidence, section }
  *   progressions  chord_progressions rows: { section, ordinal, startMs, endMs, chords }
+ *   melodyNotes   optional, number of transcribed melody notes (`melodyNoteCount(analysis.rawResult)` from
+ *                 ./format); null = no melody from the engine; undefined = do not show the stat
  *   timelineLimit optional, max chords listed in the timeline (default 400; the rest is summarised)
  *   className     optional, applied to the outer wrapper
  *
@@ -37,6 +39,7 @@ export interface AnalysisSummaryProps {
   };
   chords: { symbol: string; startMs: number; endMs: number; confidence: number | null; section: SongSection | null }[];
   progressions: { section: SongSection; ordinal: number; startMs: number; endMs: number; chords: string[] }[];
+  melodyNotes?: number | null;
   timelineLimit?: number;
   className?: string;
 }
@@ -73,7 +76,7 @@ function ChordToken({ symbol, confidence }: { symbol: string; confidence: number
   );
 }
 
-export function AnalysisSummary({ analysis, chords, progressions, timelineLimit = 400, className }: AnalysisSummaryProps) {
+export function AnalysisSummary({ analysis, chords, progressions, melodyNotes, timelineLimit = 400, className }: AnalysisSummaryProps) {
   const keyText = formatKey(analysis.keySignature);
   const keyConf = formatPercent(analysis.keyConfidence);
   const occurrences = new Map<SongSection, number>();
@@ -92,10 +95,17 @@ export function AnalysisSummary({ analysis, chords, progressions, timelineLimit 
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <dl className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <dl className={cn("grid grid-cols-1 gap-2", melodyNotes === undefined ? "sm:grid-cols-3" : "sm:grid-cols-2 lg:grid-cols-4")}>
             <Stat label="Key" value={keyText} hint={keyText && keyConf ? `${keyConf} sure` : null} />
             <Stat label="Tempo" value={formatBpm(analysis.bpm) ? `${formatBpm(analysis.bpm)} BPM` : null} />
             <Stat label="Time signature" value={analysis.timeSignature} />
+            {melodyNotes !== undefined ? (
+              <Stat
+                label="Melody"
+                value={melodyNotes ? `${melodyNotes} notes` : "Not found"}
+                hint={melodyNotes ? "automatic, approximate" : null}
+              />
+            ) : null}
           </dl>
         </CardContent>
       </Card>

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PermanentJobError } from "@/lib/queue/types";
 import { EngineNotConfiguredError, getEngine } from "./engine";
-import { createHttpEngineFromEnv, ensureEnginesRegistered, HttpChordAnalysisEngine } from "./http-engine";
+import { createHttpEngineFromEnv, ensureEnginesRegistered, HttpChordAnalysisEngine, MAX_MELODY_EVENTS, sanitizeMelody } from "./http-engine";
 
 const okBody = {
   engine: "librosa-hmm",
@@ -59,6 +59,27 @@ describe("HttpChordAnalysisEngine.analyze", () => {
     const result = await engineWith((async () => json(200, { ...okBody, bpm: null, key: null })) as typeof fetch).analyze(input);
     expect(result.bpm).toBeUndefined();
     expect(result.key).toBeUndefined();
+  });
+
+  it("parses melody events and leaves old responses without melody untouched", async () => {
+    const melody = [
+      { startMs: 0, endMs: 400, midi: 74, confidence: 0.9 },
+      { startMs: 400, endMs: 900, midi: 72 },
+    ];
+    const withMelody = await engineWith((async () => json(200, { ...okBody, melody })) as typeof fetch).analyze(input);
+    expect(withMelody.melody).toEqual(melody);
+    const without = await engineWith((async () => json(200, okBody)) as typeof fetch).analyze(input);
+    expect(without.melody).toBeUndefined();
+    expect(without.chords).toHaveLength(2);
+  });
+
+  it("a malformed melody never fails the analysis", async () => {
+    const bad = await engineWith((async () => json(200, { ...okBody, melody: "nope" })) as typeof fetch).analyze(input);
+    expect(bad.melody).toBeUndefined();
+    const mixed = await engineWith(
+      (async () => json(200, { ...okBody, melody: [{ startMs: 0, endMs: 100, midi: "C4" }, null, { startMs: 5, endMs: 300, midi: 60.4 }] })) as typeof fetch,
+    ).analyze(input);
+    expect(mixed.melody).toEqual([{ startMs: 5, endMs: 300, midi: 60 }]);
   });
 
   it.each([
@@ -156,5 +177,38 @@ describe("registration", () => {
     vi.stubEnv("ANALYSIS_ENGINE_URL", "http://localhost:8001");
     vi.stubEnv("ANALYSIS_ENGINE_TOKEN", "t");
     expect(getEngine()).toBeInstanceOf(HttpChordAnalysisEngine);
+  });
+});
+
+describe("sanitizeMelody", () => {
+  it("drops invalid events, clamps confidence, sorts and removes overlaps", () => {
+    expect(
+      sanitizeMelody([
+        { startMs: 1000, endMs: 1500, midi: 67, confidence: 1.7 },
+        { startMs: 0, endMs: 600, midi: 62 },
+        { startMs: 500, endMs: 900, midi: 64 }, // overlaps the previous one → previous trimmed
+        { startMs: 500, endMs: 700, midi: 65 }, // same onset → dropped
+        { startMs: 2000, endMs: 2000, midi: 60 }, // zero length
+        { startMs: -5, endMs: 10, midi: 60 }, // negative time
+        { startMs: 3000, endMs: 3100, midi: 200 }, // not MIDI
+        { startMs: Number.NaN, endMs: 3100, midi: 60 },
+        { startMs: 4000, endMs: 4100, midi: 60, confidence: null },
+      ]),
+    ).toEqual([
+      { startMs: 0, endMs: 500, midi: 62 },
+      { startMs: 500, endMs: 900, midi: 64 },
+      { startMs: 1000, endMs: 1500, midi: 67, confidence: 1 },
+      { startMs: 4000, endMs: 4100, midi: 60 },
+    ]);
+  });
+
+  it("caps the number of events", () => {
+    const many = Array.from({ length: MAX_MELODY_EVENTS + 500 }, (_, i) => ({ startMs: i * 10, endMs: i * 10 + 5, midi: 60 }));
+    expect(sanitizeMelody(many)).toHaveLength(MAX_MELODY_EVENTS);
+  });
+
+  it("returns undefined for non-arrays", () => {
+    expect(sanitizeMelody(undefined)).toBeUndefined();
+    expect(sanitizeMelody({})).toBeUndefined();
   });
 });

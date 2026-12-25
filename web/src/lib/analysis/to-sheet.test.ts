@@ -164,6 +164,77 @@ describe("analysisToSheet", () => {
   });
 });
 
+describe("analysisToSheet melody", () => {
+  const S16 = BEAT / 4;
+  const note = (start16: number, len16: number, midi: number) => ({ startMs: start16 * S16, endMs: (start16 + len16) * S16, midi });
+  const fmt = (b: { melody?: { pitch: string | null; duration: string; dots: number; tie?: boolean }[] }) =>
+    b.melody?.map((n) => `${n.pitch ?? "r"}/${n.duration}${".".repeat(n.dots)}${n.tie ? "~" : ""}`).join(" ");
+  const fourChords = [chord("Dm", 0, BAR), chord("Bb", BAR, 2 * BAR), chord("F", 2 * BAR, 3 * BAR), chord("C", 3 * BAR, 4 * BAR)];
+
+  it("puts quantized melody notes in bars, spelled for the key, with ties across bars", () => {
+    const doc = analysisToSheet(
+      result({
+        key: { tonic: "D", mode: "minor" },
+        chords: fourChords,
+        // melody starts in bar 2: D5 quarter, C5 8th, Bb4 8th, A4 half tied over into bar 3 for a quarter.
+        melody: [note(16, 4, 74), note(20, 2, 72), note(22, 2, 70), note(24, 12, 69)],
+      }),
+      meta,
+    );
+    expect(() => sheetDocumentSchema.parse(doc)).not.toThrow();
+    const bars = allBars(doc);
+    expect(bars[0].melody).toBeUndefined(); // before the melody starts
+    expect(fmt(bars[1])).toBe("D5/4 C5/8 Bb4/8 A4/2~");
+    expect(fmt(bars[2])).toBe("A4/4 r/4 r/2");
+    expect(bars[3].melody).toBeUndefined(); // after the last note's bar
+  });
+
+  it("keeps an intro bar that has melody but no chord", () => {
+    const doc = analysisToSheet(
+      result({ chords: [chord("C", BAR, 2 * BAR), chord("G", 2 * BAR, 3 * BAR)], melody: [note(8, 8, 72), note(16, 16, 76)] }),
+      meta,
+    );
+    const bars = allBars(doc);
+    expect(bars).toHaveLength(3);
+    expect(bars[0].chords).toEqual([]);
+    expect(fmt(bars[0])).toBe("r/2 C5/2");
+    expect(fmt(bars[1])).toBe("E5/1");
+    expect(bars[2].melody).toBeUndefined();
+  });
+
+  it("works in 3/4 and every bar sums to the bar length", () => {
+    const BAR3 = 3 * BEAT;
+    const doc = analysisToSheet(
+      result({
+        timeSignature: "3/4",
+        downbeatsMs: Array.from({ length: 16 }, (_, i) => i * BAR3),
+        chords: [chord("G", 0, BAR3), chord("C", BAR3, 2 * BAR3), chord("D", 2 * BAR3, 3 * BAR3)],
+        key: { tonic: "G", mode: "major" },
+        melody: [note(0, 4, 67), note(4, 8, 66), note(12, 6, 71), note(18, 18, 74)],
+      }),
+      meta,
+    );
+    const bars = allBars(doc);
+    expect(fmt(bars[0])).toBe("G4/4 F#4/2");
+    expect(fmt(bars[1])).toBe("B4/4. D5/4.~");
+    expect(fmt(bars[2])).toBe("D5/2.");
+  });
+
+  it("converts old analyses without melody exactly as before", () => {
+    const doc = analysisToSheet(result({ chords: fourChords }), meta);
+    expect(allBars(doc).every((b) => b.melody === undefined)).toBe(true);
+    expect(symbols(doc)).toEqual(["Dm@1", "Bb@1", "F@1", "C@1"]);
+  });
+
+  it("ignores garbage melody entries from stored JSON", () => {
+    const doc = analysisToSheet(
+      result({ chords: fourChords, melody: [{ startMs: Number.NaN, endMs: 5, midi: 60 }, { startMs: 100, endMs: 50, midi: 60 }] }),
+      meta,
+    );
+    expect(allBars(doc).every((b) => b.melody === undefined)).toBe(true);
+  });
+});
+
 describe("parseTimeSignature", () => {
   it.each([
     ["4/4", { beats: 4, beatUnit: 4 }],

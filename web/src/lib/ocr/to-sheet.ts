@@ -320,7 +320,7 @@ export function recognitionToSheet(input: RecognitionInput, opts: ConvertOptions
     transpose: 0,
     ...(meta.bpm ? { bpm: meta.bpm } : {}),
     timeSignature: ts,
-    layout: { orientation: "PORTRAIT", barsPerSystem: 4, accidentals: "auto", fontScale: 1 },
+    layout: { orientation: "PORTRAIT", barsPerSystem: 4, accidentals: "auto", fontScale: 1, style: "leadsheet", paper: "white", showMelody: true },
     sections: kept,
   };
   return sheetDocumentSchema.parse(doc);

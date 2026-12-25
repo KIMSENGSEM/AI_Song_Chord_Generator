@@ -259,6 +259,33 @@ export function SheetEditor({ sheet }: { sheet: EditorSheet }) {
               <Field label="Artist" id="artist">
                 <Input id="artist" value={doc.artist ?? ""} maxLength={200} onChange={(e) => apply((d) => ({ ...d, artist: e.target.value || undefined }), "artist")} />
               </Field>
+              <Field label="Composer" id="composer">
+                <Input
+                  id="composer"
+                  value={doc.composer ?? ""}
+                  maxLength={200}
+                  placeholder="Printed under the title, right"
+                  onChange={(e) => apply((d) => ({ ...d, composer: e.target.value || undefined }), "composer")}
+                />
+              </Field>
+              <Field label="Tempo / style text" id="tempoText">
+                <Input
+                  id="tempoText"
+                  value={doc.tempoText ?? ""}
+                  maxLength={60}
+                  placeholder="e.g. Slow, Bolero"
+                  onChange={(e) => apply((d) => ({ ...d, tempoText: e.target.value || undefined }), "tempoText")}
+                />
+              </Field>
+              <Field label="Credit line" id="credit" className="sm:col-span-2">
+                <Input
+                  id="credit"
+                  value={doc.credit ?? ""}
+                  maxLength={200}
+                  placeholder="Printed at the bottom of the last page, e.g. arranger and date"
+                  onChange={(e) => apply((d) => ({ ...d, credit: e.target.value || undefined }), "credit")}
+                />
+              </Field>
               <Field label="Tempo (BPM)" id="bpm">
                 <Input
                   id="bpm"
@@ -467,6 +494,20 @@ export function SheetEditor({ sheet }: { sheet: EditorSheet }) {
                           {bar.chords.length ? bar.chords.map((c) => c.symbol).join("  ") : <span className="font-normal text-muted-foreground">rest</span>}
                         </span>
                         {bar.lyrics && <span className="line-clamp-1 text-xs italic text-muted-foreground">{bar.lyrics}</span>}
+                        {(bar.melody?.length || bar.volta?.length || bar.repeatStart || bar.repeatEnd || bar.marks?.length || bar.rehearsal) && (
+                          <span className="text-[10px] text-muted-foreground">
+                            {[
+                              bar.melody?.length ? "♪" : null,
+                              bar.repeatStart ? "|:" : null,
+                              bar.volta?.length ? `${bar.volta.join(",")}.` : null,
+                              bar.rehearsal ? `(${bar.rehearsal})` : null,
+                              bar.marks?.length ? "𝄋" : null,
+                              bar.repeatEnd ? ":|" : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" ")}
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -485,7 +526,8 @@ export function SheetEditor({ sheet }: { sheet: EditorSheet }) {
                     bar={selectedBar}
                     measure={measures[si][selected.b]}
                     beatsPerBar={doc.timeSignature.beats}
-                    onApply={(chords, lyrics) => apply((d) => updateBar(d, si, selected.b, { chords, lyrics }))}
+                    timeSignature={doc.timeSignature}
+                    onApply={(patch) => apply((d) => updateBar(d, si, selected.b, patch))}
                     onClose={() => setSelected(null)}
                     onDelete={() => {
                       apply((d) => removeBar(d, si, selected.b));
@@ -548,6 +590,33 @@ export function SheetEditor({ sheet }: { sheet: EditorSheet }) {
                 </option>
               ))}
             </select>
+            <select
+              aria-label="Look"
+              className={selectClass}
+              value={doc.layout.style ?? "leadsheet"}
+              onChange={(e) => apply((d) => ({ ...d, layout: { ...d.layout, style: e.target.value as "modern" | "leadsheet" } }))}
+            >
+              <option value="leadsheet">Lead sheet look</option>
+              <option value="modern">Modern look</option>
+            </select>
+            <select
+              aria-label="Paper"
+              className={selectClass}
+              value={doc.layout.paper ?? "white"}
+              onChange={(e) => apply((d) => ({ ...d, layout: { ...d.layout, paper: e.target.value as "white" | "cream" } }))}
+            >
+              <option value="white">White paper</option>
+              <option value="cream">Cream paper</option>
+            </select>
+            <label className="flex items-center gap-1.5 text-sm">
+              <input
+                type="checkbox"
+                className="accent-primary"
+                checked={doc.layout.showMelody ?? true}
+                onChange={(e) => apply((d) => ({ ...d, layout: { ...d.layout, showMelody: e.target.checked } }))}
+              />
+              Melody
+            </label>
             <label className="flex items-center gap-2 text-sm">
               Size
               <input

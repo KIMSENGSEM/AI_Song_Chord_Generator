@@ -10,6 +10,10 @@
  * Code that calls `getEngine()` must make sure this module was loaded — call
  * `ensureEnginesRegistered()` (idempotent) before `getEngine()`.
  *
+ * Melody: optional and approximate, so it is sanitised rather than validated strictly — invalid
+ * events are dropped (a bad melody never fails the job), the rest are sorted, made monophonic and
+ * capped at MAX_MELODY_EVENTS. A non-array `melody` is ignored.
+ *
  * Errors: 400/401/413/422 → PermanentJobError (retrying cannot help); 5xx, network errors and
  * timeouts → plain Error (the job runtime retries those).
  */
@@ -20,6 +24,7 @@ import {
   type AnalysisInput,
   type AnalysisResult,
   type ChordAnalysisEngine,
+  type MelodyEventResult,
 } from "./engine";
 
 const QUALITIES = [
@@ -30,6 +35,41 @@ const SECTIONS = ["INTRO", "VERSE", "PRE_CHORUS", "CHORUS", "BRIDGE", "SOLO", "O
 const ms = z.number().finite().nonnegative();
 /** null from the engine (Python None) means "unknown" → undefined in AnalysisResult. */
 const opt = <T extends z.ZodType>(s: T) => s.nullish().transform((v) => v ?? undefined);
+
+/** Upper bound on melody events kept from one analysis (~10 notes/s for 16 minutes). */
+export const MAX_MELODY_EVENTS = 10000;
+
+const melodyEventSchema = z.object({
+  startMs: ms,
+  endMs: ms,
+  midi: z.number().finite().min(0).max(127),
+  confidence: opt(z.number().finite()),
+});
+
+/** Keep valid melody events, in time order, without overlaps, at most MAX_MELODY_EVENTS. */
+export function sanitizeMelody(value: unknown): MelodyEventResult[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const events: MelodyEventResult[] = [];
+  for (const item of value.slice(0, MAX_MELODY_EVENTS * 2)) {
+    const r = melodyEventSchema.safeParse(item);
+    if (!r.success || r.data.endMs <= r.data.startMs) continue;
+    const ev: MelodyEventResult = { startMs: r.data.startMs, endMs: r.data.endMs, midi: Math.round(r.data.midi) };
+    if (r.data.confidence !== undefined) ev.confidence = Math.min(1, Math.max(0, r.data.confidence));
+    events.push(ev);
+  }
+  events.sort((a, b) => a.startMs - b.startMs);
+  const out: MelodyEventResult[] = [];
+  for (const ev of events) {
+    const prev = out[out.length - 1];
+    if (prev && ev.startMs < prev.endMs) {
+      if (ev.startMs <= prev.startMs) continue; // same onset: keep the first
+      prev.endMs = ev.startMs; // overlap: trim the earlier note (monophonic)
+    }
+    out.push(ev);
+    if (out.length >= MAX_MELODY_EVENTS) break;
+  }
+  return out;
+}
 
 export const analysisResultSchema = z
   .object({
@@ -61,6 +101,7 @@ export const analysisResultSchema = z
       )
       .max(20000),
     sections: z.array(z.object({ section: z.enum(SECTIONS), startMs: ms, endMs: ms })).max(500),
+    melody: z.unknown().optional().transform(sanitizeMelody),
     raw: z.unknown().optional(),
   })
   .refine((r) => r.chords.every((c) => c.endMs > c.startMs), "chord endMs must be after startMs");

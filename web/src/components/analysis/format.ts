@@ -50,3 +50,9 @@ export function formatKey(keySignature: string | null | undefined): string | nul
 export function formatBpm(bpm: number | null | undefined): string | null {
   return bpm && Number.isFinite(bpm) && bpm > 0 ? `${Math.round(bpm)}` : null;
 }
+
+/** Number of melody notes stored in an analysis' raw engine result; null when the engine sent none (older analyses). */
+export function melodyNoteCount(rawResult: unknown): number | null {
+  const melody = (rawResult as { melody?: unknown } | null | undefined)?.melody;
+  return Array.isArray(melody) ? melody.length : null;
+}

@@ -20,12 +20,15 @@ describe("layoutSheet", () => {
     expect(bars.map((b) => b.measure)).toEqual(Array.from({ length: 32 }, (_, i) => i + 1));
   });
 
-  it("starts each section on a new system and labels its first bar", () => {
-    const layout = layoutSheet(sampleSheet(), { kind: "NOTATION" });
+  it("modern style starts each section on a new system and labels its first bar", () => {
+    const doc = sampleSheet();
+    doc.layout.style = "modern";
+    doc.layout.barsPerSystem = 3;
+    const layout = layoutSheet(doc, { kind: "NOTATION" });
     const systems = layout.pages.flatMap((p) => p.systems);
     const starts = systems.filter((s) => s.startsSection).map((s) => s.bars[0].sectionLabel);
     expect(starts).toEqual(["Intro", "Verse", "Chorus", "Bridge", "Outro"]);
-    for (const s of systems) expect(s.bars.length).toBeLessThanOrEqual(4);
+    for (const s of systems) expect(s.bars.length).toBeLessThanOrEqual(3);
   });
 
   it("marks repeats, section ends and the final bar", () => {

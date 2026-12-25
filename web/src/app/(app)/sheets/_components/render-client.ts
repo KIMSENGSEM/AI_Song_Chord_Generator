@@ -6,6 +6,7 @@
  */
 import type { RenderKind, Orientation } from "@/lib/sheet/layout";
 import type { SheetDocument } from "@/lib/sheet/model";
+import { docNeedsKhmerFont, KHMER_FONT } from "@/lib/sheet/text-fonts";
 
 let fontsReady: Promise<void> | null = null;
 
@@ -46,12 +47,48 @@ async function ensureFonts() {
   }
 }
 
+let khmerReady: Promise<void> | null = null;
+
+function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(b64);
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/**
+ * Khmer text uses the same Battambang bytes as the PDF/PNG export (lazy chunk, only when the sheet has Khmer),
+ * so the preview shapes and measures Khmer exactly like the export.
+ */
+async function ensureKhmerFont() {
+  khmerReady ??= (async () => {
+    const [{ BATTAMBANG_REGULAR_BASE64, BATTAMBANG_BOLD_BASE64 }, { Element }] = await Promise.all([
+      import("@/lib/sheet/fonts/battambang"),
+      import("vexflow/bravura"),
+    ]);
+    const faces = [
+      new FontFace(KHMER_FONT, base64ToBytes(BATTAMBANG_REGULAR_BASE64), { weight: "400" }),
+      new FontFace(KHMER_FONT, base64ToBytes(BATTAMBANG_BOLD_BASE64), { weight: "700" }),
+    ];
+    await Promise.all(faces.map((f) => f.load()));
+    for (const f of faces) document.fonts.add(f);
+    Element.clearTextMeasurementCache();
+  })();
+  try {
+    await khmerReady;
+  } catch (err) {
+    khmerReady = null;
+    throw err;
+  }
+}
+
 export async function renderSheetPagesInBrowser(
   doc: SheetDocument,
   kind: RenderKind,
   orientation?: Orientation,
 ): Promise<{ svgs: SVGSVGElement[]; pageCount: number }> {
   await ensureFonts();
+  if (docNeedsKhmerFont(doc)) await ensureKhmerFont();
   const [{ layoutSheet }, { renderNotationPage }, { renderChartPage }] = await Promise.all([
     import("@/lib/sheet/layout"),
     import("@/lib/sheet/notation"),

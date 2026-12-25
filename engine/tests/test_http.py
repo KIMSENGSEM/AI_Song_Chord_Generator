@@ -34,7 +34,7 @@ def test_health_requires_auth(client):
     assert client.get("/v1/health", headers={"Authorization": TOKEN}).status_code == 401  # no scheme
     r = client.get("/v1/health", headers=AUTH)
     assert r.status_code == 200
-    assert r.json() == {"ok": True, "engine": "librosa-hmm", "version": "1.0.0"}
+    assert r.json() == {"ok": True, "engine": "librosa-hmm", "version": "1.1.0"}
 
 
 def test_unset_server_token_rejects_everything():
@@ -130,10 +130,11 @@ def test_analyze_wav(client, song):
     r = client.post("/v1/analyze", json={"audio_url": f"{base}/song.wav", "mime_type": "audio/wav", "duration_ms": 1}, headers=AUTH)
     assert r.status_code == 200
     body = r.json()
-    assert body["engine"] == "librosa-hmm" and body["engineVersion"] == "1.0.0"
+    assert body["engine"] == "librosa-hmm" and body["engineVersion"] == "1.1.0"
     assert chord_time_accuracy(body["chords"], truth) >= 0.8
     assert body["bpm"] == pytest.approx(96, rel=0.03)
     assert body["key"]["tonic"] == "D" and body["key"]["mode"] == "minor"
+    assert isinstance(body.get("melody", []), list)
 
 
 @pytest.mark.parametrize("ext,mime,args", [

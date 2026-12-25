@@ -14,11 +14,16 @@
  * When two chords land on the same slot the longer one wins. Leading/trailing bars without chords are
  * trimmed; empty bars in between (no-chord regions) are kept so the form stays intact.
  *
+ * Melody (optional): engine melody events are quantized onto the same bar grid (see
+ * ./melody-quantize.ts) and stored per bar; bars before the first note carry no melody. Bars that
+ * have melody notes but no chords (an intro lead line) are kept rather than trimmed.
+ *
  * Sections: bars are assigned to the analysis section containing the bar's start (± a quarter beat);
  * repeated kinds are numbered ("Verse 1", "Verse 2").
  */
-import type { AnalysisResult, DetectedChordResult, SongSection } from "./engine";
-import { sheetDocumentSchema, type Bar, type ChordPlacement, type Section, type SheetDocument } from "@/lib/sheet/model";
+import type { AnalysisResult, DetectedChordResult, MelodyEventResult, SongSection } from "./engine";
+import { MAX_MELODY_UNITS_PER_BAR, quantizeMelody } from "./melody-quantize";
+import { sheetDocumentSchema, type Bar, type ChordPlacement, type MelodyNote, type Section, type SheetDocument } from "@/lib/sheet/model";
 
 export interface SheetMeta {
   title: string;
@@ -116,20 +121,22 @@ export function analysisToSheet(result: AnalysisResult, meta: SheetMeta): SheetD
     transpose: 0,
     bpm: result.bpm && result.bpm > 0 && result.bpm <= 400 ? Math.round(result.bpm * 10) / 10 : undefined,
     timeSignature,
-    layout: { orientation: "PORTRAIT", barsPerSystem: 4, accidentals: "auto", fontScale: 1 },
+    layout: { orientation: "PORTRAIT", barsPerSystem: 4, accidentals: "auto", fontScale: 1, style: "leadsheet", paper: "white", showMelody: true },
     sections: [],
   };
 
   const chords = result.chords.filter((c) => c.endMs > c.startMs).sort((a, b) => a.startMs - b.startMs);
   if (chords.length === 0) return sheetDocumentSchema.parse(doc);
 
-  const firstMs = chords[0].startMs;
-  const endMs = Math.max(result.durationMs ?? 0, chords[chords.length - 1].endMs);
+  const melody = validMelody(result.melody);
+  const firstMs = Math.min(chords[0].startMs, melody[0]?.startMs ?? Infinity);
+  const endMs = Math.max(result.durationMs ?? 0, chords[chords.length - 1].endMs, melody[melody.length - 1]?.endMs ?? 0);
   const grid = buildBarGrid(result, beatsPerBar, firstMs, endMs);
 
   // barSlots[i] = chords in bar i keyed by beat; barStart[i] = bar start (ms) for section assignment.
   let barSlots: Map<number, Slot>[];
   let barStart: number[];
+  let barMelody = new Map<number, MelodyNote[]>();
 
   if (!grid) {
     barSlots = chords.map((c) => new Map([[1, placement(c, 1, c.endMs - c.startMs)]]));
@@ -145,6 +152,11 @@ export function analysisToSheet(result: AnalysisResult, meta: SheetMeta): SheetD
       const existing = barSlots[bar].get(slot.beat);
       if (!existing || slot.durationMs > existing.durationMs) barSlots[bar].set(slot.beat, slot);
     };
+
+    const unitsPerBar = (beatsPerBar * 16) / timeSignature.beatUnit;
+    if (melody.length && Number.isInteger(unitsPerBar) && unitsPerBar <= MAX_MELODY_UNITS_PER_BAR) {
+      barMelody = quantizeMelody(melody, { barStarts: starts, barLen, unitsPerBar }, doc.key);
+    }
 
     for (const c of chords) {
       // Bar containing the start (binary search would be overkill for a few hundred bars).
@@ -176,18 +188,33 @@ export function analysisToSheet(result: AnalysisResult, meta: SheetMeta): SheetD
       if (chordsInBar.length && chordsInBar[chordsInBar.length - 1].symbol === p.symbol) continue;
       if (chordsInBar.length < MAX_CHORDS_PER_BAR) chordsInBar.push(p);
     }
-    return { bar: { id: `bar-${i + 1}`, chords: chordsInBar }, startMs: barStart[i] };
+    const bar: Bar = { id: `bar-${i + 1}`, chords: chordsInBar };
+    const notes = barMelody.get(i);
+    if (notes) bar.melody = notes;
+    return { bar, startMs: barStart[i] };
   });
 
-  // Trim leading/trailing bars without chords.
+  // Trim leading/trailing bars with neither chords nor melody notes.
+  const isEmpty = (b: Bar) => b.chords.length === 0 && !(b.melody ?? []).some((n) => n.pitch !== null);
   let lo = 0;
   let hi = bars.length - 1;
-  while (lo <= hi && bars[lo].bar.chords.length === 0) lo++;
-  while (hi >= lo && bars[hi].bar.chords.length === 0) hi--;
+  while (lo <= hi && isEmpty(bars[lo].bar)) lo++;
+  while (hi >= lo && isEmpty(bars[hi].bar)) hi--;
   const kept = bars.slice(lo, hi + 1);
 
   doc.sections = groupIntoSections(kept, result, grid ? grid.barLen / beatsPerBar / 4 : 0);
   return sheetDocumentSchema.parse(doc);
+}
+
+/** Melody events usable for the sheet (old analyses have none; DB JSON is not trusted blindly). */
+function validMelody(events: MelodyEventResult[] | undefined): MelodyEventResult[] {
+  if (!Array.isArray(events)) return [];
+  return events
+    .filter(
+      (e) =>
+        e && Number.isFinite(e.startMs) && Number.isFinite(e.endMs) && Number.isFinite(e.midi) && e.endMs > e.startMs && e.startMs >= 0,
+    )
+    .sort((a, b) => a.startMs - b.startMs);
 }
 
 function groupIntoSections(bars: { bar: Bar; startMs: number }[], result: AnalysisResult, tol: number): Section[] {

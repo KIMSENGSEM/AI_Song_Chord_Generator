@@ -42,7 +42,20 @@ export interface AnalysisResult {
   downbeatsMs?: number[];
   chords: DetectedChordResult[];
   sections: SectionResult[];
+  /**
+   * Automatic melody transcription (lead line), monophonic, in time order. Optional: older engines
+   * and songs where no clear lead line was found return none. Approximate — the editor can fix it.
+   */
+  melody?: MelodyEventResult[];
   raw?: unknown;
+}
+
+export interface MelodyEventResult {
+  startMs: number;
+  endMs: number;
+  /** MIDI note number (60 = C4). */
+  midi: number;
+  confidence?: number;
 }
 
 export interface AnalysisInput {

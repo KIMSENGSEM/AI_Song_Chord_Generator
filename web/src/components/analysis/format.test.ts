@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { confidenceLevel, formatBpm, formatKey, formatMs, formatPercent, sectionLabel } from "./format";
+import { confidenceLevel, formatBpm, formatKey, formatMs, formatPercent, melodyNoteCount, sectionLabel } from "./format";
 
 describe("analysis formatting", () => {
   it.each([
@@ -32,5 +32,15 @@ describe("analysis formatting", () => {
     expect(formatKey(null)).toBeNull();
     expect(formatBpm(95.6)).toBe("96");
     expect(formatBpm(null)).toBeNull();
+  });
+});
+
+describe("melodyNoteCount", () => {
+  it("counts melody events in the raw result and is null for older analyses", () => {
+    expect(melodyNoteCount({ melody: [{ startMs: 0, endMs: 1, midi: 60 }, { startMs: 1, endMs: 2, midi: 62 }] })).toBe(2);
+    expect(melodyNoteCount({ melody: [] })).toBe(0);
+    expect(melodyNoteCount({ chords: [] })).toBeNull();
+    expect(melodyNoteCount(null)).toBeNull();
+    expect(melodyNoteCount("x")).toBeNull();
   });
 });

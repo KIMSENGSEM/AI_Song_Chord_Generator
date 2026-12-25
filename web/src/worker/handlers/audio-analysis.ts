@@ -141,6 +141,7 @@ export const audioAnalysisHandler: JobHandler<"AUDIO_ANALYSIS"> = async (ctx) =>
     ms: Date.now() - started,
     chords: result.chords.length,
     sections: result.sections.length,
+    melodyNotes: result.melody?.length ?? 0,
   });
   if (ctx.signal.aborted) throw ctx.signal.reason ?? new Error("aborted");
   await ctx.progress(90);

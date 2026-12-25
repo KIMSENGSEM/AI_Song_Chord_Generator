@@ -105,13 +105,35 @@ export function removeBar(doc: SheetDocument, sectionIndex: number, barIndex: nu
   return mapSection(doc, sectionIndex, (s) => ({ ...s, bars: s.bars.filter((_, i) => i !== barIndex) }));
 }
 
-export function updateBar(doc: SheetDocument, sectionIndex: number, barIndex: number, patch: Partial<Pick<Bar, "chords" | "lyrics">>): SheetDocument {
+/** Bar fields the editor may change; an empty value ("", [], false, null) removes the field. */
+export type BarPatch = Partial<{
+  chords: Bar["chords"];
+  lyrics: string;
+  melody: Bar["melody"] | null;
+  marks: Bar["marks"] | null;
+  volta: Bar["volta"] | null;
+  rehearsal: string | null;
+  repeatStart: boolean | null;
+  repeatEnd: number | null;
+  text: string | null;
+}>;
+
+const CLEARABLE = ["melody", "marks", "volta", "rehearsal", "repeatStart", "repeatEnd", "text"] as const;
+
+export function updateBar(doc: SheetDocument, sectionIndex: number, barIndex: number, patch: BarPatch): SheetDocument {
   return mapSection(doc, sectionIndex, (s) => ({
     ...s,
     bars: s.bars.map((b, i) => {
       if (i !== barIndex) return b;
-      const next: Bar = { ...b, ...patch };
+      const next = { ...b, ...patch } as Bar & Record<string, unknown>;
       if (patch.lyrics !== undefined && !patch.lyrics.trim()) delete next.lyrics;
+      for (const k of CLEARABLE) {
+        if (!(k in patch)) continue;
+        const raw = next[k];
+        const v = typeof raw === "string" ? raw.trim() : raw;
+        if (v === null || v === undefined || v === false || v === "" || (Array.isArray(v) && v.length === 0)) delete next[k];
+        else (next as Record<string, unknown>)[k] = v;
+      }
       if (patch.chords) next.chords = [...patch.chords].sort((x, y) => x.beat - y.beat).slice(0, 16);
       return next;
     }),

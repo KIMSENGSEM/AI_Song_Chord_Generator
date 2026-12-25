@@ -19,11 +19,52 @@ export const chordPlacementSchema = z.object({
   confidence: z.number().min(0).max(1).optional(),
 });
 
+/**
+ * One melody event. `pitch` is scientific pitch with an optional accidental ("D5", "Bb4", "F#5");
+ * null is a rest. Durations follow note values: "1" whole … "16" sixteenth, plus dots.
+ * Accidentals are absolute (the renderer decides what to print against the key signature).
+ */
+export const MELODY_DURATIONS = ["1", "2", "4", "8", "16"] as const;
+export const melodyNoteSchema = z.object({
+  pitch: z
+    .string()
+    .regex(/^[A-G](#|b)?[2-6]$/)
+    .nullable(),
+  duration: z.enum(MELODY_DURATIONS),
+  dots: z.number().int().min(0).max(2).default(0),
+  /** Tie this note to the next one (same pitch). */
+  tie: z.boolean().optional(),
+  /** Syllable or word printed under this note. */
+  lyric: z.string().max(40).optional(),
+  /** Accent / fermata style articulations. */
+  articulation: z.enum(["accent", "fermata", "staccato", "tenuto"]).optional(),
+});
+
+/** Road-map / navigation marks printed on a bar, as on a lead sheet. */
+export const BAR_MARKS = ["segno", "coda", "toCoda", "dsAlCoda", "dcAlFine", "dsAlFine", "fine", "fermata"] as const;
+
 export const barSchema = z.object({
   id: z.string().min(1),
   chords: z.array(chordPlacementSchema).max(16),
   /** Optional lyric line under this bar (only when the user has rights to the lyrics). */
   lyrics: z.string().max(500).optional(),
+  /**
+   * Melody for this bar. Absent = no melody known (renderer draws slashes or a rest).
+   * From audio it is an automatic transcription and may be wrong; the editor can fix it.
+   */
+  melody: z.array(melodyNoteSchema).max(64).optional(),
+  /** Navigation marks on this bar (segno, coda, "To Coda", D.S. al Coda, Fine …). */
+  marks: z.array(z.enum(BAR_MARKS)).max(4).optional(),
+  /** Volta (ending) bracket starting at this bar, e.g. [1] or [1, 2] for "1.–2."; continues while the next bar repeats it. */
+  volta: z.array(z.number().int().min(1).max(8)).max(4).optional(),
+  /** Rehearsal mark in a box/circle above the bar, e.g. "A", "B", "R", "3". */
+  rehearsal: z.string().max(4).optional(),
+  /** Start a repeat here independently of sections (sections still render their own repeats). */
+  repeatStart: z.boolean().optional(),
+  /** End a repeat here (with optional play count). */
+  repeatEnd: z.number().int().min(2).max(8).optional(),
+  /** Short text above the staff at this bar ("Ch", "Solo", "rit."). */
+  text: z.string().max(40).optional(),
 });
 
 export const sectionSchema = z.object({
@@ -40,6 +81,12 @@ export const sheetDocumentSchema = z.object({
   schemaVersion: z.literal(1),
   title: z.string().min(1).max(200),
   artist: z.string().max(200).optional(),
+  /** Composer / songwriter, printed under the title on the right. Falls back to `artist`. */
+  composer: z.string().max(200).optional(),
+  /** Credit line printed at the bottom of the last page, e.g. "Sok Vannak .10.10.2025". */
+  credit: z.string().max(200).optional(),
+  /** Tempo/style text above the first system, e.g. "Slow", "Moderato", "Bolero". */
+  tempoText: z.string().max(60).optional(),
   /** Key as written in the sheet (already reflecting any transposition). */
   key: z.object({ tonic: z.string().regex(/^[A-G](#|b)?$/), mode: z.enum(["major", "minor"]) }).optional(),
   /** Semitones applied relative to the originally detected/imported key (for display and "reset"). */
@@ -52,11 +99,19 @@ export const sheetDocumentSchema = z.object({
     /** Prefer flats or sharps when transposing/rendering. */
     accidentals: z.enum(["auto", "sharps", "flats"]).default("auto"),
     fontScale: z.number().min(0.6).max(2).default(1),
+    /** "leadsheet" = classic printed lead-sheet look (serif title/chords, cream paper option). */
+    style: z.enum(["modern", "leadsheet"]).default("leadsheet"),
+    /** Paper colour for previews/PNG/PDF. */
+    paper: z.enum(["white", "cream"]).default("white"),
+    /** Show melody when bars have it; otherwise rhythm slashes. */
+    showMelody: z.boolean().default(true),
   }),
   sections: z.array(sectionSchema).max(64),
 });
 
 export type ChordPlacement = z.infer<typeof chordPlacementSchema>;
+export type MelodyNote = z.infer<typeof melodyNoteSchema>;
+export type BarMark = (typeof BAR_MARKS)[number];
 export type Bar = z.infer<typeof barSchema>;
 export type Section = z.infer<typeof sectionSchema>;
 export type SheetDocument = z.infer<typeof sheetDocumentSchema>;
@@ -73,7 +128,7 @@ export function emptySheet(title: string, artist?: string): SheetDocument {
     artist,
     transpose: 0,
     timeSignature: { beats: 4, beatUnit: 4 },
-    layout: { orientation: "PORTRAIT", barsPerSystem: 4, accidentals: "auto", fontScale: 1 },
+    layout: { orientation: "PORTRAIT", barsPerSystem: 4, accidentals: "auto", fontScale: 1, style: "leadsheet", paper: "white", showMelody: true },
     sections: [],
   };
 }

@@ -279,6 +279,24 @@ const MAX_SYMBOL = 16;
  * Transpose a whole sheet: every chord, the key (when set) and the `transpose` counter.
  * Chords are spelled for the new key using `doc.layout.accidentals`. Returns a new document.
  */
+/**
+ * Transpose a melody pitch ("Bb4", "F#5") by semitones, spelled with `accidentals` relative to `key`
+ * (the key the result is written in). Results outside the C2–B6 range move by octaves to stay inside.
+ */
+export function transposePitch(pitch: string, semitones: number, accidentals: AccidentalPreference = "auto", key?: SheetKey): string {
+  const m = /^([A-G])(#|b)?([2-6])$/.exec(pitch);
+  if (!m) return pitch;
+  const original: NoteName = { letter: m[1] as Letter, accidental: (m[2] ?? "") as Accidental };
+  const octave = Number(m[3]);
+  // MIDI-style number from the natural letter plus accidental (Cb4 is B3, B#4 is C5).
+  const midi = (octave + 1) * 12 + LETTER_PC[original.letter] + (original.accidental === "#" ? 1 : original.accidental === "b" ? -1 : 0);
+  let next = midi + Math.trunc(semitones);
+  while (next < 36) next += 12; // C2
+  while (next > 95) next -= 12; // B6
+  const spelled = spellPitchClass(mod12(next), resolvePreference(accidentals, key, original));
+  return `${noteToString(spelled)}${Math.floor(next / 12) - 1}`;
+}
+
 export function transposeSheet(doc: SheetDocument, semitones: number): SheetDocument {
   const steps = Math.trunc(semitones);
   if (steps % 12 === 0 && steps !== 0) return { ...doc };
@@ -296,6 +314,7 @@ export function transposeSheet(doc: SheetDocument, semitones: number): SheetDocu
           const next = transposeChord(ch.symbol, steps, pref, key);
           return { ...ch, symbol: next.length <= MAX_SYMBOL ? next : ch.symbol };
         }),
+        ...(b.melody ? { melody: b.melody.map((n) => (n.pitch ? { ...n, pitch: transposePitch(n.pitch, steps, pref, key) } : n)) } : {}),
       })),
     })),
   };
