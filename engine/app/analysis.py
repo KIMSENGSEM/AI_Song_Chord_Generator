@@ -78,6 +78,10 @@ KK_MINOR = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69,
 # Model parameters (tuned on synthetic audio; see README › Accuracy).
 EMISSION_BETA = 30.0  # sharpness of exp(beta * cosine)
 SELF_TRANSITION = 0.85  # per-beat probability of keeping the same chord
+NOISY_RETRY_BELOW = 0.5  # retry chord decoding with noise-floor removal when fewer voiced beats get a chord
+NOISY_FLATNESS = 0.85  # median chroma–flat cosine above this = noisy recording (clean ≈ 0.7)
+NOISY_EXTRA_PENALTY = 3.0  # extra log-penalty for non-triad chords on the noisy-recording retry
+NOISE_FLOOR_PCT = 25  # per-beat percentile of the 12 chroma bins treated as the noise floor
 SILENCE_DB = -35.0  # beats whose harmonic energy is this far below the loudest beat are "no chord"
 SECTION_PARAMS: dict = {}  # overrides for section_boundaries (tuning)
 MIN_BPM = 55.0  # slower pulses are treated as a tempo-octave error and subdivided
@@ -561,6 +565,25 @@ def analyze_signal(y: np.ndarray, sr: int = SR, melody_budget_s: float | None = 
     # 3. Chords.
     logB, scores = emission_logprob(cb, bb, energy_db)
     path = viterbi_loop(logB)
+    voiced_beats = energy_db >= SILENCE_DB
+    flatness = float(np.median(np.ones(12) / math.sqrt(12) @ _l2(cb[:, voiced_beats]))) if voiced_beats.any() else 0.0
+    coverage = float(np.mean(path[voiced_beats] != NO_CHORD)) if voiced_beats.any() else 0.0
+    if voiced_beats.any() and (coverage < NOISY_RETRY_BELOW or flatness > NOISY_FLATNESS):
+        # Dense, noisy or old (often mono, tape-hiss) recordings put similar energy in all 12 pitch
+        # classes, so beats look like "no chord" (or pick up false 7ths). Retry once with each beat's noise floor
+        # removed and gentler compression; keep it only if it finds chords on more beats.
+        floor = np.percentile(cb_raw, NOISE_FLOOR_PCT, axis=0, keepdims=True)
+        cb_f = np.maximum(cb_raw - floor, 0.0)
+        cb_f = np.log1p(10.0 * cb_f / max(cb_f.max(), 1e-9))
+        logB_f, scores_f = emission_logprob(cb_f, bb, energy_db)
+        # Floor removal exaggerates faint partials (a 7th or 4th from reverb or harmonics), so on
+        # this pass favour plain triads unless the evidence for richer chords is strong.
+        logB_f[2 * 12 : N_CHORDS] -= NOISY_EXTRA_PENALTY
+        path_f = viterbi_loop(logB_f)
+        coverage_f = float(np.mean(path_f[voiced_beats] != NO_CHORD))
+        if coverage_f > coverage or (flatness > NOISY_FLATNESS and coverage_f >= coverage):
+            log.info("chords: noisy-recording retry used (flatness %.3f, coverage %.2f -> %.2f)", flatness, coverage, coverage_f)
+            cb, logB, scores, path = cb_f, logB_f, scores_f, path_f
     post = posteriors_loop(logB)
     seg_times = librosa.frames_to_time(bounds, sr=SR, hop_length=HOP)
     seg_times[-1] = duration_s

@@ -183,3 +183,22 @@ def test_too_short_is_rejected():
 
 def test_pitch_names_cover_roots():
     assert set(PCS.values()) == set(range(12))
+
+
+def _hiss(y: np.ndarray, snr_db: float, seed: int = 2) -> np.ndarray:
+    """Broadband tape-hiss-like noise (white + low rumble) at the given SNR."""
+    rng = np.random.default_rng(seed)
+    w = rng.standard_normal(len(y))
+    n = np.cumsum(w)
+    n = n - np.convolve(n, np.ones(2000) / 2000, "same")
+    n = 0.5 * n / np.std(n) + 0.5 * w
+    return (y + n * np.sqrt(np.mean(y**2) / 10 ** (snr_db / 10)) / np.std(n)).astype(np.float32)
+
+
+@pytest.mark.parametrize("snr_db", [3, 0, -3])
+def test_noisy_old_recording(snr_db):
+    # Old/noisy recordings put energy in all pitch classes; without the floor-removal retry the
+    # -3 dB case raised NoMusicalContent and 3/0 dB came out as A7/E7/D7.
+    y, truth = render_progression([("A", 4), ("E", 4), ("D", 4), ("A", 4)] * 4, 120)
+    result = analyze_signal(_hiss(y, snr_db))
+    assert chord_time_accuracy(result["chords"], truth) >= 0.85
