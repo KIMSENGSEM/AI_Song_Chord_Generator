@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import { renderChartPage } from "./chart";
 import { updateBar } from "./edit";
 import { nodeRenderEnv, renderSheetPdf, renderSheetSvgs } from "./export";
@@ -9,6 +9,15 @@ import { BAR_MARKS, parseSheetDocument, type Bar, type BarMark, type SheetDocume
 import { renderNotationPage } from "./notation";
 import { handwrittenStyleSample, symbolsSample } from "./sample";
 import { KEYBOARD_REMINDERS, MARK_LABELS, MARK_TEXT, SMUFL, SYMBOL_GROUPS } from "./symbols";
+
+// The page renderers draw through VexFlow, which needs a global document; production code installs one only
+// for the duration of renderSheetSvgs (see withGlobalDocument), so these direct calls install it themselves.
+beforeAll(() => {
+  (globalThis as { document?: Document }).document = nodeRenderEnv().document;
+});
+afterAll(() => {
+  delete (globalThis as { document?: Document }).document;
+});
 
 function melody(text: string) {
   const r = parseMelodyText(text);

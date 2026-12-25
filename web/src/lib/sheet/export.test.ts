@@ -1,10 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import { layoutSheet } from "./layout";
 import { emptySheet, type SheetDocument } from "./model";
 import { renderChartPage } from "./chart";
 import { measurementFont, nodeRenderEnv, renderOriginalImagesPdf, renderSheetPdf, renderSheetPng, renderSheetSvgs, withRootSize } from "./export";
 import { renderNotationPage } from "./notation";
 import { leadSheetSample, sampleSheet } from "./sample";
+
+// The page renderers draw through VexFlow, which needs a global document; production code installs one only
+// for the duration of renderSheetSvgs (see withGlobalDocument), so these direct calls install it themselves.
+beforeAll(() => {
+  (globalThis as { document?: Document }).document = nodeRenderEnv().document;
+});
+afterAll(() => {
+  delete (globalThis as { document?: Document }).document;
+});
 
 function longSheet(): SheetDocument {
   const doc = sampleSheet();
@@ -182,3 +191,4 @@ describe("helpers", () => {
     expect(out).toBe('<svg width="100" height="200" viewBox="0 0 1 1"><rect width="5" height="5"/></svg>');
   });
 });
+

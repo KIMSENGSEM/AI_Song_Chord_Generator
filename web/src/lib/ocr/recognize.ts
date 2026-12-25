@@ -20,7 +20,7 @@
 import os from "node:os";
 import path from "node:path";
 import { logger } from "@/lib/logger";
-import { createWorker, OEM, PSM, type Worker } from "tesseract.js";
+import type { Worker } from "tesseract.js";
 import { classifyLine, parseCue, parseSectionMarker, parseSheetMeta, parseTempoMark, stripPhoneNumbers, type ClassifiedToken } from "./chords";
 import { bitmapToPng, cropBitmap, type PreparedPage } from "./input";
 import type { Bitmap } from "./staff";
@@ -69,14 +69,40 @@ export function ocrCacheDir(): string {
 }
 
 /** Start a tesseract.js worker (one per job; ~1 s to start once the language data is cached). */
+/**
+ * Load tesseract.js as Node code. It decides browser vs Node once, at first load, by checking for a
+ * global `document`; jsdom-based code elsewhere in the process (sheet export) can leave one around, which
+ * made it pick its browser worker and fail with "window is not defined". Hide any global document while it
+ * loads and while the worker starts.
+ */
+async function loadTesseract(): Promise<typeof import("tesseract.js")> {
+  return withoutGlobalDocument(() => import("tesseract.js"));
+}
+
+async function withoutGlobalDocument<T>(fn: () => Promise<T>): Promise<T> {
+  const g = globalThis as { document?: unknown };
+  if (!Object.prototype.hasOwnProperty.call(g, "document")) return fn();
+  const previous = g.document;
+  delete g.document;
+  try {
+    return await fn();
+  } finally {
+    g.document = previous;
+  }
+}
+
 export async function createOcrEngine(): Promise<OcrEngine> {
+  const tesseract = await loadTesseract();
+  const { OEM, PSM } = tesseract;
   const cachePath = ocrCacheDir();
   const { mkdir } = await import("node:fs/promises");
   await mkdir(cachePath, { recursive: true });
-  const worker: Worker = await createWorker("eng", OEM.LSTM_ONLY, {
-    cachePath,
-    ...(process.env.OCR_LANG_PATH ? { langPath: process.env.OCR_LANG_PATH } : {}),
-  });
+  const worker: Worker = await withoutGlobalDocument(() =>
+    tesseract.createWorker("eng", OEM.LSTM_ONLY, {
+      cachePath,
+      ...(process.env.OCR_LANG_PATH ? { langPath: process.env.OCR_LANG_PATH } : {}),
+    }),
+  );
   await worker.setParameters({
     // Sparse text finds widely spaced chord symbols that block segmentation would split or drop.
     tessedit_pageseg_mode: PSM.SPARSE_TEXT,

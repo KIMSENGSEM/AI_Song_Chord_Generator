@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import { renderChartPage } from "./chart";
 import { splitHoldSuffix, transposeChord, transposeSheet } from "./chords";
 import { updateBar, validateBarChords } from "./edit";
@@ -9,6 +9,15 @@ import { parseSheetDocument, type Bar, type SheetDocument } from "./model";
 import { renderNotationPage } from "./notation";
 import { handwrittenStyleSample, leadSheetSample } from "./sample";
 import { docNeedsKhmerFont } from "./text-fonts";
+
+// The page renderers draw through VexFlow, which needs a global document; production code installs one only
+// for the duration of renderSheetSvgs (see withGlobalDocument), so these direct calls install it themselves.
+beforeAll(() => {
+  (globalThis as { document?: Document }).document = nodeRenderEnv().document;
+});
+afterAll(() => {
+  delete (globalThis as { document?: Document }).document;
+});
 
 function doc(over: Partial<SheetDocument> = {}, layout: Partial<SheetDocument["layout"]> = {}, bars: Partial<Bar>[] = [{ chords: [{ symbol: "G", beat: 1 }] }]): SheetDocument {
   return parseSheetDocument({

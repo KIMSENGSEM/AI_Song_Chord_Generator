@@ -165,8 +165,8 @@ export function nodeRenderEnv(): NodeEnv {
   GlobalFonts.register(khmerBold, KHMER_BOLD_ALIAS);
 
   const dom = new JSDOM("<!DOCTYPE html><html><body></body></html>");
-  // VexFlow's SVGContext creates elements through the global document.
-  (globalThis as { document?: Document }).document = dom.window.document;
+  // VexFlow's SVGContext creates elements through the global document; it is installed only while
+  // rendering (withGlobalDocument), never left behind for other jobs in this process.
   VFElement.setTextMeasurementCanvas(measurementCanvas() as unknown as HTMLCanvasElement);
 
   const regular = createFont(academico) as FontkitFont;
@@ -242,17 +242,37 @@ export function renderPageElement(document: Document, doc: SheetDocument, layout
   return layout.kind === "NOTATION" ? renderNotationPage(document, doc, layout, pageIndex) : renderChartPage(document, doc, layout, pageIndex);
 }
 
+/**
+ * Run `fn` with `globalThis.document` set to the jsdom document, restoring the previous value after.
+ * A leftover global `document` makes other libraries in the same server process (e.g. tesseract.js for
+ * image import) believe they run in a browser, so it must never outlive a render. `fn` must be synchronous.
+ */
+export function withGlobalDocument<T>(document: Document, fn: () => T): T {
+  const g = globalThis as { document?: Document };
+  const had = Object.prototype.hasOwnProperty.call(g, "document");
+  const previous = g.document;
+  g.document = document;
+  try {
+    return fn();
+  } finally {
+    if (had) g.document = previous;
+    else delete g.document;
+  }
+}
+
 /** Render every page to a self-contained SVG string (all text converted to paths). */
 export function renderSheetSvgs(input: SheetDocument, opts: RenderOptions): { svgs: string[]; layout: SheetLayout } {
   const e = nodeRenderEnv();
   const doc = sanitizeForFonts(input, e);
   const layout = layoutSheet(doc, { kind: opts.kind, orientation: opts.orientation });
-  const svgs = layout.pages.map((_, i) => {
-    const svg = renderPageElement(e.document, doc, layout, i);
-    return SVGContext.toSVG(svg, e.fonts);
+  return withGlobalDocument(e.document, () => {
+    const svgs = layout.pages.map((_, i) => {
+      const svg = renderPageElement(e.document, doc, layout, i);
+      return SVGContext.toSVG(svg, e.fonts);
+    });
+    if (opts.symbolGuide) svgs.push(SVGContext.toSVG(renderSymbolGuidePage(e.document, layout), e.fonts));
+    return { svgs, layout };
   });
-  if (opts.symbolGuide) svgs.push(SVGContext.toSVG(renderSymbolGuidePage(e.document, layout), e.fonts));
-  return { svgs, layout };
 }
 
 /** Replace the root <svg> width/height (unitless), keeping the viewBox so the drawing scales to fit. */
