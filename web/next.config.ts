@@ -6,6 +6,11 @@ const nextConfig: NextConfig = {
   // Native / WASM-heavy libraries used by OCR and PDF rendering. Today only the worker process loads them,
   // but keep them out of the server bundle if a route ever imports them.
   serverExternalPackages: ["@napi-rs/canvas", "pdfjs-dist", "tesseract.js", "pdfkit", "svg-to-pdfkit", "fontkit"],
+  // Files read from disk at runtime (not imported), so the tracer can't see them: VexFlow's font modules
+  // used by PDF/PNG export (src/lib/sheet/export.ts). Jobs run inside API routes on Vercel.
+  outputFileTracingIncludes: {
+    "/api/**": ["./node_modules/vexflow/build/esm/src/fonts/*.js"],
+  },
   turbopack: {
     rules: {
       "*.css": {

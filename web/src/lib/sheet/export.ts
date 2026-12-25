@@ -42,10 +42,26 @@ interface NodeEnv {
 
 let env: NodeEnv | undefined;
 
+/**
+ * VexFlow's font files (base64 data-URL modules) are not in its package exports, so they are read from disk.
+ * In a bundled server (Next.js on Vercel) `require.resolve` returns a numeric module id, not a path, so look
+ * under the project's node_modules first; next.config.ts traces these files into every server function.
+ */
+export function vexflowFontDir(): string {
+  const candidates = [path.join(process.cwd(), "node_modules", "vexflow", "build", "esm", "src", "fonts")];
+  try {
+    const resolved: unknown = createRequire(path.join(process.cwd(), "package.json")).resolve("vexflow");
+    if (typeof resolved === "string") candidates.push(path.join(path.dirname(resolved), "..", "esm", "src", "fonts"));
+  } catch {
+    // fall through to the cwd candidate
+  }
+  const dir = candidates.find((d) => fs.existsSync(path.join(d, "bravura.js")));
+  if (!dir) throw new Error(`VexFlow fonts not found (looked in: ${candidates.join(", ")})`);
+  return dir;
+}
+
 function vexflowFontBytes(file: string): Buffer {
-  const require = createRequire(import.meta.url);
-  const cjsEntry = require.resolve("vexflow"); // …/vexflow/build/cjs/vexflow.js
-  const src = fs.readFileSync(path.join(path.dirname(cjsEntry), "..", "esm", "src", "fonts", file), "utf8");
+  const src = fs.readFileSync(path.join(vexflowFontDir(), file), "utf8");
   const start = src.indexOf("base64,");
   const end = src.lastIndexOf("'");
   if (start < 0 || end <= start) throw new Error(`Cannot read VexFlow font ${file}`);
